@@ -47,9 +47,9 @@ def test_falls_back_to_next_model_when_overloaded(monkeypatch):
 
     llm = L.GeminiLLM.__new__(L.GeminiLLM)
     llm.model, llm.fallbacks, llm._thinking_ok = "a", ["b", "c"], False
-    llm._config = lambda system, json_mode: None
+    llm._config = lambda system, json_mode, model="": None
     assert llm._call(fake, "p", "", True) == "ok" and llm.model == "b" and calls == ["a", "b"]
-    llm.model, llm.fallbacks = "a", ["c"]
+    llm.model, llm.fallbacks, llm._cooldown = "a", ["c"], {}
     try:
         llm._call(fake, "p", "", True)
         raise AssertionError("should raise")
@@ -62,7 +62,7 @@ def test_non_overload_errors_are_not_retried():
 
     llm = L.GeminiLLM.__new__(L.GeminiLLM)
     llm.model, llm.fallbacks, llm._thinking_ok = "a", ["b"], False
-    llm._config = lambda system, json_mode: None
+    llm._config = lambda system, json_mode, model="": None
 
     def bad(model, contents, config):
         raise ValueError("400 INVALID_ARGUMENT")
@@ -72,3 +72,70 @@ def test_non_overload_errors_are_not_retried():
         raise AssertionError("should raise")
     except ValueError:
         pass
+
+
+
+def test_fallback_interleaves_lite_models_and_ends_with_gemma():
+    from vda.llm import fallback_order
+
+    names = ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite",
+             "gemini-3.1-flash-lite", "gemma-4-27b-it", "gemma-4-4b-it", "gemini-embedding-001"]
+    assert fallback_order(names) == ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.7-flash",
+                                     "gemini-3.1-flash-lite", "gemini-3.5-flash", "gemma-4-27b-it", "gemma-4-4b-it"]
+
+
+def test_listed_but_retired_model_is_skipped(monkeypatch):
+    import vda.llm as L
+
+    monkeypatch.setattr(L.time, "sleep", lambda s: None)
+
+    class Gone(Exception):
+        code = 404
+
+    def fake(model, contents, config):
+        if model == "gemini-2.5-flash":
+            raise Gone("404 NOT_FOUND: no longer available")
+        return "ok"
+
+    llm = L.GeminiLLM.__new__(L.GeminiLLM)
+    llm.model, llm.fallbacks, llm._thinking_ok = "gemini-2.5-flash", ["gemini-3.5-flash-lite"], False
+    llm._config = lambda system, json_mode, model="": None
+    assert llm._call(fake, "p", "", True) == "ok" and llm.model == "gemini-3.5-flash-lite"
+
+
+def test_timeouts_count_as_unavailable():
+    from vda.llm import _is_overload
+
+    class E(Exception):
+        code = 504
+
+    assert _is_overload(E("504 DEADLINE_EXCEEDED"))
+    assert _is_overload(Exception("Read timed out"))
+
+
+
+def test_busy_model_is_tried_last_next_time(monkeypatch):
+    import vda.llm as L
+
+    monkeypatch.setattr(L.time, "sleep", lambda s: None)
+
+    class Busy(Exception):
+        code = 503
+
+    calls = []
+
+    def fake(model, contents, config):
+        calls.append(model)
+        if model == "new":
+            raise Busy("503")
+        return "ok"
+
+    llm = L.GeminiLLM.__new__(L.GeminiLLM)
+    llm.model, llm.fallbacks, llm._thinking_ok = "new", ["gemini-2.5-flash"], False
+    llm._config = lambda system, json_mode, model="": None
+    llm.model = "new"
+    llm._call(fake, "p", "", True)
+    llm.model = "new"   # even if it is still the configured model...
+    calls.clear()
+    llm._call(fake, "p", "", True)
+    assert calls == ["gemini-2.5-flash"]   # ...the busy one is skipped while it cools down
