@@ -11,3 +11,4 @@ eval/audio/
 eval/results/
 .pytest_cache/
 .cache/
+logs/

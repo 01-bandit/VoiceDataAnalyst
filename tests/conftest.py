@@ -2,7 +2,11 @@ import random
 import sqlite3
 from pathlib import Path
 
+import logging
+
 import pytest
+
+logging.getLogger("vda").disabled = True  # keep test runs out of logs/vda.log
 
 from vda.catalog import Catalog
 from vda.sources import open_source

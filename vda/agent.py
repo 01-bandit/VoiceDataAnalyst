@@ -17,6 +17,7 @@ from .catalog import Catalog
 from .config import settings
 from .correction import Correction
 from .guard import UnsafeQuery, check_sql
+from .log import log
 from .viz import ChartSpec, choose_chart, facts
 
 # Requests refused without asking the LLM. The LLM and the SQL guard catch the rest.
@@ -138,21 +139,28 @@ class Analyst:
             question = f"{self.pending_clarification}\n(User's clarification: {question})"
             self.pending_clarification = None
 
+        log.info("QUESTION %r", question)
         if HARD_REFUSE.search(text):
+            log.info("REFUSED by hard rule")
             return Answer("refuse", question, message="I can only read data, so I won't change or delete "
                           "anything. Ask me a question about the data instead.", timings={"total": 0.0})
 
         corr = self.catalog.corrector.correct(question)
         timings["correction"] = time.perf_counter() - t0
+        if corr.changed:
+            log.info("CORRECTED %r -> %r", corr.original, corr.corrected)
 
         t = time.perf_counter()
         context, allowed = self._context(corr.corrected, corr)
         timings["schema_selection"] = time.perf_counter() - t
+        log.info("TABLES %s", {src: list(tables) for src, tables in allowed.items()})
 
         prompt = f"{context}\n\n=== QUESTION ===\n{corr.corrected}"
         t = time.perf_counter()
         plan = self.llm.json(prompt, SYSTEM)
         timings["plan_llm"] = time.perf_counter() - t
+        log.info("PLAN (%.2fs) action=%s source=%s sql=%s", timings["plan_llm"], plan.get("action"),
+                 plan.get("source"), (plan.get("sql") or plan.get("question") or plan.get("reason") or "")[:400])
 
         ans = Answer("error", question, corr, timings=timings, assumptions=plan.get("assumptions", "") or "")
         action = plan.get("action")
@@ -165,6 +173,9 @@ class Analyst:
         else:
             self._run_with_repair(ans, plan, prompt, allowed)
         timings["total_to_result"] = time.perf_counter() - t0
+        log.info("ANSWER kind=%s rows=%s repairs=%s total=%.2fs %s", ans.kind,
+                 None if ans.df is None else len(ans.df), len(ans.attempts) - 1 if ans.attempts else 0,
+                 timings["total_to_result"], ans.message[:200] if ans.message else "")
         return ans
 
     def _run_with_repair(self, ans: Answer, plan: dict, prompt: str, allowed: dict) -> None:
@@ -183,6 +194,7 @@ class Analyst:
                 checked = check_sql(sql, src.dialect, all_tables)
                 df = src.run(checked.sql)
                 record["rows"] = len(df)
+                log.info("RAN attempt %d on %s: %d rows", attempt + 1, source, len(df))
                 problem = _suspicious(df)
                 # A suspicious result gets one repair try; after that an empty answer is accepted as real.
                 if problem is None or attempt >= min(1, self.max_repairs):
@@ -193,6 +205,7 @@ class Analyst:
                     break
             except UnsafeQuery as e:
                 record["error"] = str(e)
+                log.warning("GUARD attempt %d: %s (repairable=%s)", attempt + 1, e, e.repairable)
                 if not e.repairable:
                     ans.kind = "refuse"
                     ans.message = f"I won't run that query because it is not read-only safe. {e}"
@@ -201,6 +214,7 @@ class Analyst:
             except Exception as e:  # database error
                 problem = f"Database error: {str(e).splitlines()[0][:400]}"
                 record["error"] = problem
+                log.warning("DB ERROR attempt %d: %s", attempt + 1, problem)
             if attempt == self.max_repairs:
                 ans.kind = "error"
                 ans.message = "Sorry, I couldn't build a working query for that. Could you rephrase it?"

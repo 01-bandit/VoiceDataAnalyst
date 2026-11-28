@@ -7,6 +7,7 @@ import time
 from typing import Iterator, Protocol
 
 from .config import settings
+from .log import log
 
 
 class LLM(Protocol):
@@ -47,6 +48,7 @@ class GeminiLLM:
         self.fallbacks: list[str] = []
         self.model = self._resolve_model(model or settings.gemini_model)
         self._thinking_ok = True
+        log.info("LLM model=%s fallbacks=%s", self.model, self.fallbacks[:3])
 
     def _resolve_model(self, wanted: str) -> str:
         """Use GEMINI_MODEL if this key can use it; otherwise pick the best Flash model available.
@@ -69,7 +71,7 @@ class GeminiLLM:
         if not ranked:
             raise RuntimeError(f"No Gemini Flash model is available to this key. Available: {', '.join(names[:20])}")
         if wanted != "auto":
-            print(f"[vda] GEMINI_MODEL '{wanted}' is not available to this key; using '{ranked[0]}' instead.")
+            log.warning("GEMINI_MODEL %r not available to this key; using %r", wanted, ranked[0])
         self.fallbacks = ranked[1:]
         return ranked[0]
 
@@ -103,13 +105,14 @@ class GeminiLLM:
                     it = iter(r)
                     r = _prepend(next(it, None), it)
                 if model != self.model:
-                    print(f"[vda] {self.model} is busy; switched to {model}.")
+                    log.warning("LLM %s busy; switched to %s", self.model, model)
                     self.model = model
                 return r
             except Exception as e:
                 if not _is_overload(e):
                     raise
                 last = e
+                log.warning("LLM %s overloaded: %s", model, str(e)[:160])
                 time.sleep(0.4)
         raise LLMUnavailable(tried) from last
 

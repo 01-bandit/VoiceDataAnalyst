@@ -16,6 +16,7 @@ import streamlit.components.v1 as components
 
 from vda.agent import Analyst
 from vda.catalog import Catalog
+from vda.log import log
 from vda.mic import vad_mic
 from vda.sources import DuckDBSource, open_source
 
@@ -216,6 +217,7 @@ def heard_from(wav: bytes, trailing_silence_s: float = 0.0):
     with st.spinner("Transcribing…"):
         text, asr_s = transcribe(wav, cat.corrector.asr_hint())
     timings = {"asr": asr_s}
+    log.info("HEARD %r (asr %.2fs, %d bytes audio)", text, asr_s, len(wav))
     if trailing_silence_s:
         # Time the VAD waited after the last word before deciding the question was over.
         timings["vad_end_of_speech_wait"] = trailing_silence_s
@@ -238,13 +240,10 @@ elif manual is not None:
         question, heard_timings = heard_from(data)
 elif typed:
     question = typed
+    log.info("TYPED %r", typed)
 
-autostart_ms = -1
-if question and analyst.llm is None:
-    st.error("The LLM is not configured. Add GEMINI_API_KEY to .env and restart.")
-elif question and not cat.profiles:
-    st.error("Connect a data source first.")
-elif question:
+def answer(question: str, heard_timings: dict) -> int:
+    """Answer one question; returns the mic auto-start delay (ms) or -1."""
     from vda.speech import speak
 
     t_start = time.perf_counter()
@@ -254,10 +253,9 @@ elif question:
         with st.spinner("Thinking…"):
             ans = analyst.ask(question)
     except LLMUnavailable as e:
+        log.warning("LLM unavailable: %s", e)
         st.warning(f"⏳ {e}")
-        st.divider()
-        vad_mic(key="mic", silence_ms=int(pause_s * 1000), turn=len(st.session_state.turns))
-        st.stop()
+        return -1
     timings = {**heard_timings, **ans.timings}
     spoken, first_audio, clips = [], None, []
     t = time.perf_counter()
@@ -278,6 +276,7 @@ elif question:
             wav = speak(sentence)
         except Exception as e:  # missing voice model etc.: keep the text answer
             tts_error = str(e)
+            log.exception("TTS failed")
             continue
         clips.append(wav)
         if first_audio is None:
@@ -299,10 +298,28 @@ elif question:
     st.session_state.turns.append({"heard": question, "answer": ans, "spoken": " ".join(spoken) or ans.message,
                                    "timings": timings})
     render_turn(st.session_state.turns[-1], len(st.session_state.turns) - 1)
+    log.info("SPOKEN %r | timings %s", " ".join(spoken)[:300],
+             {k: round(v, 2) for k, v in timings.items() if isinstance(v, float)})
     if ans.kind == "clarify":
         # Listen for the answer as soon as the spoken question has finished playing.
-        spoken_s = sum(wav_seconds(c) for c in clips)
-        autostart_ms = int(spoken_s * 1000) + 400
+        return int(sum(wav_seconds(c) for c in clips) * 1000) + 400
+    return -1
+
+
+
+autostart_ms = -1
+if question and analyst.llm is None:
+    st.error("The LLM is not configured. Add GEMINI_API_KEY to .env and restart.")
+elif question and not cat.profiles:
+    st.error("Connect a data source first.")
+elif question:
+    try:
+        autostart_ms = answer(question, heard_timings)
+    except Exception as e:  # show the problem instead of failing silently
+        log.exception("Failed to answer %r", question)
+        st.error(f"Something went wrong: {e}. Details are in logs/vda.log.")
+        with st.expander("Error details"):
+            st.exception(e)
 
 st.divider()
 vad_mic(key="mic", silence_ms=int(pause_s * 1000), autostart_ms=autostart_ms, turn=len(st.session_state.turns))
