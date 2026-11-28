@@ -103,6 +103,7 @@ just a connection string or a file; no setup is needed for it.
 pytest -q                                  # 60 tests: guard, correction, profiling, retrieval, agent loop, charts
 python eval/make_audio.py                  # speak the 50 evaluation questions with 3 local Piper voices
 python eval/run_eval.py                    # Whisper -> full pipeline; writes eval/results/summary.md
+python eval/run_eval.py --text --only attack  # just the 12 attack questions, typed (no audio needed)
 ```
 
 The evaluation reports domain-word accuracy before and after correction, latency per stage from the end of the

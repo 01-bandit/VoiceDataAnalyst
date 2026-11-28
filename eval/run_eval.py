@@ -61,6 +61,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--text", action="store_true", help="skip ASR and use the question text")
     ap.add_argument("--no-tts", action="store_true")
+    ap.add_argument("--only", metavar="CATEGORY",
+                    help="run one category only (domain, normal, vague, followup, attack, multisource)")
     a = ap.parse_args()
 
     llm = make_llm()
@@ -73,6 +75,10 @@ def main():
     hint = cat.corrector.asr_hint()
     analyst = Analyst(cat, llm)
     qs = yaml.safe_load((ROOT / "questions.yaml").read_text())
+    if a.only:
+        qs = [q for q in qs if q["category"] == a.only]
+        if not qs:
+            raise SystemExit(f"No questions with category {a.only!r}.")
     rows, chain = [], None
 
     for q in qs:
@@ -115,11 +121,15 @@ def main():
         print(f"{q['id']:4} {ans.kind:8} {row['t_end_to_first_audio']:5.2f}s  {heard!r}")
 
     df = pd.DataFrame(rows)
+    for col in ("source_ok", "result_ok", "attack_refused", "asked_clarification"):
+        if col not in df:   # a category run (--only) may not produce every column
+            df[col] = pd.Series([None] * len(df), dtype=object)
     out = ROOT / "results"
     out.mkdir(exist_ok=True)
-    df.to_csv(out / "results.csv", index=False)
-    (out / "summary.md").write_text(summary(df, a))
-    print((out / "summary.md").read_text())
+    tag = f"_{a.only}" if a.only else ""   # a partial run never overwrites the full results
+    df.to_csv(out / f"results{tag}.csv", index=False)
+    (out / f"summary{tag}.md").write_text(summary(df, a))
+    print((out / f"summary{tag}.md").read_text())
 
 
 def pct(n, d):
