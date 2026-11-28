@@ -7,6 +7,8 @@ import wave
 from functools import lru_cache
 from pathlib import Path
 
+import numpy as np
+
 from .config import settings
 
 
@@ -20,10 +22,11 @@ def _whisper(model: str, device: str, compute: str):
 def transcribe(audio: bytes | str | Path, hint: str = "") -> tuple[str, float]:
     """Return (text, seconds). `hint` lists domain words to bias recognition."""
     model = _whisper(settings.whisper_model, settings.whisper_device, settings.whisper_compute)
-    src = io.BytesIO(audio) if isinstance(audio, (bytes, bytearray)) else str(audio)
+    data = audio if isinstance(audio, (bytes, bytearray)) else Path(audio).read_bytes()
+    samples = decode_wav(data)
     t = time.perf_counter()
     segments, _ = model.transcribe(
-        src,
+        samples,
         language="en",
         beam_size=3,
         vad_filter=True,
@@ -32,6 +35,32 @@ def transcribe(audio: bytes | str | Path, hint: str = "") -> tuple[str, float]:
     )
     text = " ".join(s.text.strip() for s in segments).strip()
     return text, time.perf_counter() - t
+
+
+def decode_wav(data: bytes, rate: int = 16_000) -> np.ndarray:
+    """WAV bytes -> mono float32 at 16 kHz, the format Whisper expects.
+
+    We decode ourselves instead of letting faster-whisper call PyAV, because some
+    PyAV versions reject the arguments faster-whisper passes (metadata_errors).
+    """
+    with wave.open(io.BytesIO(data)) as w:
+        ch, width, sr, n = w.getnchannels(), w.getsampwidth(), w.getframerate(), w.getnframes()
+        raw = w.readframes(n)
+    if width == 2:
+        x = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+    elif width == 4:
+        x = np.frombuffer(raw, dtype="<i4").astype(np.float32) / 2147483648.0
+    elif width == 1:
+        x = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+    else:
+        raise ValueError(f"Unsupported WAV sample width: {width} bytes")
+    if ch > 1:
+        x = x.reshape(-1, ch).mean(axis=1)
+    if sr != rate and len(x):
+        t_old = np.arange(len(x)) / sr
+        t_new = np.arange(int(len(x) * rate / sr)) / rate
+        x = np.interp(t_new, t_old, x).astype(np.float32)
+    return x
 
 
 @lru_cache(maxsize=4)

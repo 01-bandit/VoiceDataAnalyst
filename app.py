@@ -16,6 +16,7 @@ import streamlit.components.v1 as components
 
 from vda.agent import Analyst
 from vda.catalog import Catalog
+from vda.mic import vad_mic
 from vda.sources import DuckDBSource, open_source
 
 st.set_page_config(page_title="Voice Data Analyst", page_icon="🎙️", layout="wide")
@@ -197,31 +198,44 @@ for i, t in enumerate(st.session_state.turns):
     render_turn(t, i)
 
 if analyst.pending_clarification:
-    st.warning("Waiting for your answer to the question above. Just say it.")
+    st.info("Waiting for your answer to the question above. Just say it.")
 
-col1, col2 = st.columns([1, 2])
-with col1:
-    audio = st.audio_input("Push to talk", key=f"mic{len(st.session_state.turns)}")
-with col2:
-    typed = st.chat_input("…or type a question")
+typed = st.chat_input("…or type a question")
+with st.expander("Mic not working? Record manually"):
+    manual = st.audio_input("Push to talk", key=f"manual{len(st.session_state.turns)}")
+
+
+def heard_from(wav: bytes, trailing_silence_s: float = 0.0):
+    warm_whisper()
+    from vda.speech import transcribe
+
+    with st.spinner("Transcribing…"):
+        text, asr_s = transcribe(wav, cat.corrector.asr_hint())
+    timings = {"asr": asr_s}
+    if trailing_silence_s:
+        # Time the VAD waited after the last word before deciding the question was over.
+        timings["vad_end_of_speech_wait"] = trailing_silence_s
+    if not text:
+        st.warning("I didn't catch that. Please try again.")
+    return text, timings
+
 
 question, heard_timings = None, {}
-if audio is not None:
-    data = audio.getvalue()
+mic_value = st.session_state.get("mic")
+if mic_value and mic_value.get("id") != st.session_state.seen_audio:
+    st.session_state.seen_audio = mic_value["id"]
+    question, heard_timings = heard_from(base64.b64decode(mic_value["wav"]),
+                                         mic_value.get("trailing_silence_ms", 0) / 1000)
+elif manual is not None:
+    data = manual.getvalue()
     h = hashlib.md5(data).hexdigest()
     if h != st.session_state.seen_audio:
         st.session_state.seen_audio = h
-        warm_whisper()
-        from vda.speech import transcribe
-
-        with st.spinner("Listening…"):
-            question, asr_s = transcribe(data, cat.corrector.asr_hint())
-        heard_timings["asr"] = asr_s
-        if not question:
-            st.warning("I didn't catch that. Please try again.")
+        question, heard_timings = heard_from(data)
 elif typed:
     question = typed
 
+autostart_ms = -1
 if question and analyst.llm is None:
     st.error("The LLM is not configured. Add GEMINI_API_KEY to .env and restart.")
 elif question and not cat.profiles:
@@ -250,7 +264,8 @@ elif question:
         if first_audio is None:
             first_audio = time.perf_counter()
             timings["explain_first_sentence_llm_plus_tts"] = first_audio - t
-            timings["END_OF_QUESTION_TO_FIRST_AUDIO"] = first_audio - t_start + heard_timings.get("asr", 0)
+            timings["END_OF_QUESTION_TO_FIRST_AUDIO"] = (first_audio - t_start + heard_timings.get("asr", 0)
+                                                         + heard_timings.get("vad_end_of_speech_wait", 0))
             with first_slot:
                 play(wav, key="first")
             started = time.perf_counter()
@@ -265,3 +280,10 @@ elif question:
     st.session_state.turns.append({"heard": question, "answer": ans, "spoken": " ".join(spoken) or ans.message,
                                    "timings": timings})
     render_turn(st.session_state.turns[-1], len(st.session_state.turns) - 1)
+    if ans.kind == "clarify":
+        # Listen for the answer as soon as the spoken question has finished playing.
+        spoken_s = sum(wav_seconds(c) for c in clips)
+        autostart_ms = int(spoken_s * 1000) + 400
+
+st.divider()
+vad_mic(key="mic", autostart_ms=autostart_ms, turn=len(st.session_state.turns))

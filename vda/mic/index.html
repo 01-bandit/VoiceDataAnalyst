@@ -1,0 +1,125 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; font-family: "Source Sans Pro", system-ui, sans-serif; color: #31333f; background: transparent; }
+  .row { display: flex; align-items: center; gap: 12px; padding: 6px 2px; }
+  button { font-size: 16px; padding: 10px 18px; border-radius: 22px; border: 1px solid #d0d3da; background: #fff; cursor: pointer; }
+  button.live { background: #ff4b4b; color: #fff; border-color: #ff4b4b; }
+  #level { width: 120px; height: 8px; background: #eceef2; border-radius: 4px; overflow: hidden; }
+  #bar { height: 100%; width: 0; background: #21c354; transition: width 60ms linear; }
+  #status { font-size: 14px; color: #6b6f7b; }
+  @media (prefers-color-scheme: dark) {
+    body { color: #fafafa; } button { background: #262730; color: #fafafa; border-color: #4a4c55; }
+    #level { background: #3a3b44; } #status { color: #a3a8b8; }
+  }
+</style>
+</head>
+<body>
+<div class="row">
+  <button id="btn">🎙️ Speak</button>
+  <div id="level"><div id="bar"></div></div>
+  <span id="status">Click, ask your question, then just stop talking.</span>
+</div>
+<script>
+// Voice activity detection in the browser: record until the speaker has been silent
+// for `silence_ms`, then send a 16 kHz mono WAV back to Streamlit.
+const send = (type, data = {}) => window.parent.postMessage({ isStreamlitMessage: true, type, ...data }, "*");
+let args = { silence_ms: 900, max_ms: 15000, no_speech_ms: 6000, autostart_ms: -1, turn: 0 };
+let lastAutoTurn = null, rec = null;
+const btn = document.getElementById("btn"), statusEl = document.getElementById("status"), bar = document.getElementById("bar");
+
+window.addEventListener("message", (e) => {
+  if (!e.data || e.data.type !== "streamlit:render") return;
+  args = { ...args, ...e.data.args };
+  // Auto-listen once per turn (used after a spoken clarification question).
+  if (args.autostart_ms >= 0 && args.turn !== lastAutoTurn && !rec) {
+    lastAutoTurn = args.turn;
+    statusEl.textContent = "I'll listen for your answer…";
+    setTimeout(() => { if (!rec) start(); }, args.autostart_ms);
+  }
+});
+send("streamlit:componentReady", { apiVersion: 1 });
+send("streamlit:setFrameHeight", { height: 56 });
+
+btn.onclick = () => (rec ? stop(true) : start());
+
+async function start() {
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch (err) {
+    statusEl.textContent = "Microphone blocked: " + err.message;
+    return;
+  }
+  const ctx = new AudioContext();
+  const src = ctx.createMediaStreamSource(stream);
+  const proc = ctx.createScriptProcessor(4096, 1, 1);
+  rec = { stream, ctx, src, proc, chunks: [], t0: performance.now(), speaking: false, silence: 0, noise: [], speechStart: null };
+  btn.textContent = "⏹ Stop"; btn.classList.add("live");
+  statusEl.textContent = "Listening…";
+  proc.onaudioprocess = (ev) => {
+    if (!rec) return;
+    const x = ev.inputBuffer.getChannelData(0);
+    rec.chunks.push(new Float32Array(x));
+    let sum = 0; for (let i = 0; i < x.length; i++) sum += x[i] * x[i];
+    const rms = Math.sqrt(sum / x.length), dt = (x.length / ctx.sampleRate) * 1000;
+    const elapsed = performance.now() - rec.t0;
+    if (elapsed < 300) { rec.noise.push(rms); return; }          // calibrate on room noise
+    const floor = rec.noise.length ? rec.noise.reduce((a, b) => a + b) / rec.noise.length : 0.005;
+    const thr = Math.max(0.012, floor * 3);
+    bar.style.width = Math.min(100, (rms / (thr * 4)) * 100) + "%";
+    if (rms > thr) {
+      if (!rec.speaking) rec.speechStart = elapsed;
+      rec.speaking = true; rec.silence = 0;
+      statusEl.textContent = "Listening…";
+    } else if (rec.speaking) {
+      rec.silence += dt;
+    }
+    if (rec.speaking && rec.silence >= args.silence_ms) stop(false);
+    else if (elapsed >= args.max_ms) stop(false);
+    else if (!rec.speaking && elapsed >= args.no_speech_ms) stop(false);
+  };
+  src.connect(proc); proc.connect(ctx.destination);
+}
+
+function stop(manual) {
+  const r = rec; if (!r) return;
+  rec = null;
+  r.proc.disconnect(); r.src.disconnect(); r.stream.getTracks().forEach((t) => t.stop());
+  btn.textContent = "🎙️ Speak"; btn.classList.remove("live"); bar.style.width = "0";
+  if (!r.speaking) { statusEl.textContent = "I didn't hear anything. Click and try again."; r.ctx.close(); return; }
+  statusEl.textContent = "Got it, working…";
+  const wav = encodeWav(r.chunks, r.ctx.sampleRate, 16000);
+  r.ctx.close();
+  send("streamlit:setComponentValue", {
+    dataType: "json",
+    value: { id: Date.now(), wav: wav, trailing_silence_ms: manual ? 0 : Math.round(r.silence) },
+  });
+}
+
+function encodeWav(chunks, inRate, outRate) {
+  let n = 0; for (const c of chunks) n += c.length;
+  const all = new Float32Array(n); let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
+  const ratio = inRate / outRate, len = Math.floor(n / ratio), pcm = new Int16Array(len);
+  for (let i = 0; i < len; i++) {                       // average-downsample to 16 kHz
+    const a = Math.floor(i * ratio), b = Math.min(n, Math.floor((i + 1) * ratio));
+    let s = 0; for (let j = a; j < b; j++) s += all[j];
+    const v = Math.max(-1, Math.min(1, s / Math.max(1, b - a)));
+    pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+  }
+  const buf = new ArrayBuffer(44 + pcm.length * 2), d = new DataView(buf);
+  const w = (p, s) => { for (let i = 0; i < s.length; i++) d.setUint8(p + i, s.charCodeAt(i)); };
+  w(0, "RIFF"); d.setUint32(4, 36 + pcm.length * 2, true); w(8, "WAVE"); w(12, "fmt ");
+  d.setUint32(16, 16, true); d.setUint16(20, 1, true); d.setUint16(22, 1, true);
+  d.setUint32(24, outRate, true); d.setUint32(28, outRate * 2, true); d.setUint16(32, 2, true); d.setUint16(34, 16, true);
+  w(36, "data"); d.setUint32(40, pcm.length * 2, true);
+  new Int16Array(buf, 44).set(pcm);
+  let bin = ""; const bytes = new Uint8Array(buf);
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+</script>
+</body>
+</html>
