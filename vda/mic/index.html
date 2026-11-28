@@ -26,7 +26,7 @@
 // Voice activity detection in the browser: record until the speaker has been silent
 // for `silence_ms`, then send a 16 kHz mono WAV back to Streamlit.
 const send = (type, data = {}) => window.parent.postMessage({ isStreamlitMessage: true, type, ...data }, "*");
-let args = { silence_ms: 900, max_ms: 15000, no_speech_ms: 6000, autostart_ms: -1, turn: 0 };
+let args = { silence_ms: 1800, max_ms: 15000, no_speech_ms: 6000, autostart_ms: -1, turn: 0 };
 let lastAutoTurn = null, rec = null;
 const btn = document.getElementById("btn"), statusEl = document.getElementById("status"), bar = document.getElementById("bar");
 
@@ -67,16 +67,26 @@ async function start() {
     const rms = Math.sqrt(sum / x.length), dt = (x.length / ctx.sampleRate) * 1000;
     const elapsed = performance.now() - rec.t0;
     if (elapsed < 300) { rec.noise.push(rms); return; }          // calibrate on room noise
-    const floor = rec.noise.length ? rec.noise.reduce((a, b) => a + b) / rec.noise.length : 0.005;
-    const thr = Math.max(0.012, floor * 3);
-    bar.style.width = Math.min(100, (rms / (thr * 4)) * 100) + "%";
-    if (rms > thr) {
+    if (rec.floor === undefined) {
+      // Median of the calibration window, capped so starting to talk immediately
+      // cannot push the threshold so high that normal speech counts as silence.
+      const sorted = rec.noise.slice().sort((a, b) => a - b);
+      rec.floor = Math.min(sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0.004, 0.015);
+    }
+    rec.level = rec.level === undefined ? rms : 0.6 * rec.level + 0.4 * rms;   // smooth out syllable gaps
+    const startThr = Math.max(0.010, rec.floor * 2.5);   // to begin speech
+    const keepThr = Math.max(0.005, rec.floor * 1.4);    // to stay in speech (hysteresis)
+    bar.style.width = Math.min(100, (rec.level / (startThr * 4)) * 100) + "%";
+    if (rec.level > (rec.speaking ? keepThr : startThr)) {
       if (!rec.speaking) rec.speechStart = elapsed;
       rec.speaking = true; rec.silence = 0;
       statusEl.textContent = "Listening…";
     } else if (rec.speaking) {
       rec.silence += dt;
+      if (rec.silence > 400) statusEl.textContent = "Still listening… (stops after a pause)";
     }
+    // Never stop in the first 1.5 s of speech: people often pause right after "show me…".
+    if (rec.speaking && elapsed - rec.speechStart < 1500) rec.silence = Math.min(rec.silence, args.silence_ms - 1);
     if (rec.speaking && rec.silence >= args.silence_ms) stop(false);
     else if (elapsed >= args.max_ms) stop(false);
     else if (!rec.speaking && elapsed >= args.no_speech_ms) stop(false);

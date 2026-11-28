@@ -6,7 +6,7 @@ import streamlit.components.v1 as components
 _mic = components.declare_component("vad_mic", path=str(Path(__file__).parent))
 
 
-def vad_mic(key: str = "mic", silence_ms: int = 900, autostart_ms: int = -1, turn: int = 0):
+def vad_mic(key: str = "mic", silence_ms: int = 1800, autostart_ms: int = -1, turn: int = 0):
     """Returns {"id", "wav" (base64 16 kHz WAV), "trailing_silence_ms"} or None.
 
     autostart_ms >= 0 starts listening by itself after that delay (once per `turn`).

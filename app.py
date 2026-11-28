@@ -149,6 +149,8 @@ with st.sidebar:
         st.rerun()
 
     st.divider()
+    pause_s = st.slider("Stop listening after a pause of (seconds)", 0.8, 3.0, 1.8, 0.1,
+                        help="Raise this if the mic cuts you off before you finish.")
     if st.button("New conversation"):
         analyst.reset()
         st.session_state.turns = []
@@ -288,4 +290,4 @@ elif question:
         autostart_ms = int(spoken_s * 1000) + 400
 
 st.divider()
-vad_mic(key="mic", autostart_ms=autostart_ms, turn=len(st.session_state.turns))
+vad_mic(key="mic", silence_ms=int(pause_s * 1000), autostart_ms=autostart_ms, turn=len(st.session_state.turns))
