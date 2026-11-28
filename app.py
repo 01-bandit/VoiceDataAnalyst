@@ -76,14 +76,48 @@ def wav_seconds(wav: bytes) -> float:
         return w.getnframes() / float(w.getframerate())
 
 
-def play(wav: bytes, delay_ms: int = 0, key: str = ""):
-    """Autoplay a clip after `delay_ms` (used to queue the rest of the answer after the first sentence)."""
+PLAYER = """
+<style>
+  body {{ margin: 0; font-family: "Source Sans Pro", system-ui, sans-serif; background: transparent; }}
+  button {{ font-size: 14px; padding: 6px 14px; border-radius: 18px; border: 1px solid #ff4b4b;
+           background: #fff; color: #ff4b4b; cursor: pointer; }}
+  button:hover {{ background: #ff4b4b; color: #fff; }}
+  @media (prefers-color-scheme: dark) {{ button {{ background: #262730; }} }}
+</style>
+<audio id="a" src="data:audio/wav;base64,{b64}"></audio>
+<button id="stop" style="display:{show}">⏹ Stop speaking</button>
+<script>
+// Every clip of an answer, and the mic, share one channel. "stop" silences all clips, including
+// ones still waiting to start. The newest clip owns the button: when a later clip loads it says
+// "busy" and the earlier clip hides its own button, so only one button shows at a time.
+const ch = new BroadcastChannel("vda-speech");
+const a = document.getElementById("a"), btn = document.getElementById("stop");
+const hide = () => {{ btn.style.display = "none"; }};
+let stopped = false;
+const timer = setTimeout(() => {{ if (!stopped) a.play().catch(hide); }}, {delay_ms});
+a.onended = hide;
+const stop = () => {{ stopped = true; clearTimeout(timer); a.pause(); hide(); }};
+ch.onmessage = (m) => {{
+  const type = (m.data || {{}}).type;
+  if (type === "stop") stop();
+  else if (type === "busy") hide();
+}};
+btn.onclick = () => {{ ch.postMessage({{ type: "stop" }}); stop(); }};
+ch.postMessage({{ type: "busy" }});
+</script>
+"""
+
+
+def play(wav: bytes, delay_ms: int = 0, key: str = "", stop_button: bool = False):
+    """Autoplay a clip after `delay_ms` (used to queue the rest of the answer after the first sentence).
+
+    With stop_button, the clip shows a "Stop speaking" button (until it ends, or a later clip takes
+    over) that silences every clip of the answer, including ones not started yet. The mic stops it too.
+    """
     b64 = base64.b64encode(wav).decode()
-    components.html(
-        f"""<audio id="a{key}" src="data:audio/wav;base64,{b64}"></audio>
-        <script>setTimeout(() => document.getElementById("a{key}").play().catch(()=>{{}}), {delay_ms});</script>""",
-        height=0,
-    )
+    components.html(PLAYER.format(b64=b64, key=key, delay_ms=int(delay_ms),
+                                  show="inline-block" if stop_button else "none"),
+                    height=44 if stop_button else 0)
 
 
 # ---------------------------------------------------------------- sidebar: data sources
@@ -285,7 +319,7 @@ def answer(question: str, heard_timings: dict) -> int:
             timings["END_OF_QUESTION_TO_FIRST_AUDIO"] = (first_audio - t_start + heard_timings.get("asr", 0)
                                                          + heard_timings.get("vad_end_of_speech_wait", 0))
             with first_slot:
-                play(wav, key="first")
+                play(wav, key="first", stop_button=True)
             started = time.perf_counter()
     if tts_error:
         st.warning(f"Voice output unavailable: {tts_error}")
@@ -293,7 +327,7 @@ def answer(question: str, heard_timings: dict) -> int:
         from vda.speech import concat_wavs
 
         remaining_ms = max(0, int((wav_seconds(clips[0]) - (time.perf_counter() - started)) * 1000) + 150)
-        play(concat_wavs(clips[1:]), delay_ms=remaining_ms, key="rest")
+        play(concat_wavs(clips[1:]), delay_ms=remaining_ms, key="rest", stop_button=True)
     timings["total_spoken_answer"] = time.perf_counter() - t_start
     st.session_state.turns.append({"heard": question, "answer": ans, "spoken": " ".join(spoken) or ans.message,
                                    "timings": timings})

@@ -46,6 +46,8 @@ send("streamlit:setFrameHeight", { height: 56 });
 btn.onclick = () => (rec ? stop(true) : start());
 
 async function start() {
+  // Stop any spoken answer that is still playing, so the mic does not hear it.
+  try { new BroadcastChannel("vda-speech").postMessage({ type: "stop" }); } catch (e) {}
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
