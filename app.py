@@ -248,14 +248,29 @@ elif question:
     from vda.speech import speak
 
     t_start = time.perf_counter()
-    with st.spinner("Thinking…"):
-        ans = analyst.ask(question)
+    from vda.llm import LLMUnavailable
+
+    try:
+        with st.spinner("Thinking…"):
+            ans = analyst.ask(question)
+    except LLMUnavailable as e:
+        st.warning(f"⏳ {e}")
+        st.divider()
+        vad_mic(key="mic", silence_ms=int(pause_s * 1000), turn=len(st.session_state.turns))
+        st.stop()
     timings = {**heard_timings, **ans.timings}
     spoken, first_audio, clips = [], None, []
     t = time.perf_counter()
     first_slot = st.empty()
     tts_error, started = None, time.perf_counter()
-    for sentence in analyst.explain_stream(ans):
+    def sentences():
+        # If Gemini is overloaded for the explanation, still show the chart and table.
+        try:
+            yield from analyst.explain_stream(ans)
+        except LLMUnavailable:
+            yield "Here is the result. I couldn't write a spoken summary because Gemini is busy right now."
+
+    for sentence in sentences():
         spoken.append(sentence)
         if tts_error:
             continue
