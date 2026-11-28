@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from vda.agent import Analyst  # noqa: E402
 from vda.catalog import Catalog  # noqa: E402
 from vda.correction import normalize  # noqa: E402
-from vda.llm import make_llm  # noqa: E402
+from vda.llm import GeminiLLM  # noqa: E402
 from vda.sources import open_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
@@ -63,7 +63,7 @@ def main():
     ap.add_argument("--no-tts", action="store_true")
     a = ap.parse_args()
 
-    llm = make_llm()
+    llm = GeminiLLM()
     cat = Catalog(llm)
     for item in filter(None, os.getenv("VDA_SOURCES", "").split(";")):
         name, _, target = item.partition("=")

@@ -26,9 +26,9 @@ st.set_page_config(page_title="Voice Data Analyst", page_icon="🎙️", layout=
 # ---------------------------------------------------------------- state
 @st.cache_resource(show_spinner=False)
 def get_llm():
-    from vda.llm import make_llm
+    from vda.llm import GeminiLLM
 
-    return make_llm()
+    return GeminiLLM()
 
 
 def init_state():
@@ -262,11 +262,11 @@ def answer(question: str, heard_timings: dict) -> int:
     first_slot = st.empty()
     tts_error, started = None, time.perf_counter()
     def sentences():
-        # If the LLM is overloaded for the explanation, still show the chart and table.
+        # If Gemini is overloaded for the explanation, still show the chart and table.
         try:
             yield from analyst.explain_stream(ans)
         except LLMUnavailable:
-            yield "Here is the result. I couldn't write a spoken summary because the language model is busy right now."
+            yield "Here is the result. I couldn't write a spoken summary because Gemini is busy right now."
 
     for sentence in sentences():
         spoken.append(sentence)
@@ -309,7 +309,7 @@ def answer(question: str, heard_timings: dict) -> int:
 
 autostart_ms = -1
 if question and analyst.llm is None:
-    st.error("The LLM is not configured. Add ANTHROPIC_API_KEY (or GEMINI_API_KEY) to .env and restart.")
+    st.error("The LLM is not configured. Add GEMINI_API_KEY to .env and restart.")
 elif question and not cat.profiles:
     st.error("Connect a data source first.")
 elif question:
