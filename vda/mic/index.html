@@ -3,24 +3,26 @@
 <head>
 <meta charset="utf-8">
 <style>
-  body { margin: 0; font-family: "Source Sans Pro", system-ui, sans-serif; color: #31333f; background: transparent; }
-  .row { display: flex; align-items: center; gap: 12px; padding: 6px 2px; }
-  button { font-size: 16px; padding: 10px 18px; border-radius: 22px; border: 1px solid #d0d3da; background: #fff; cursor: pointer; }
-  button.live { background: #ff4b4b; color: #fff; border-color: #ff4b4b; }
-  #level { width: 120px; height: 8px; background: #eceef2; border-radius: 4px; overflow: hidden; }
-  #bar { height: 100%; width: 0; background: #21c354; transition: width 60ms linear; }
-  #status { font-size: 14px; color: #6b6f7b; }
-  @media (prefers-color-scheme: dark) {
-    body { color: #fafafa; } button { background: #262730; color: #fafafa; border-color: #4a4c55; }
-    #level { background: #3a3b44; } #status { color: #a3a8b8; }
-  }
+  /* Colours follow the Streamlit theme (sent with every render), falling back to the OS scheme. */
+  :root { --primary: #4F46E5; --text: #31333f; --muted: #5f6370; --track: #e6e7ec; --live: #dc2626; }
+  @media (prefers-color-scheme: dark) { :root { --text: #fafafa; --muted: #a3a8b8; --track: #3a3b44; } }
+  body { margin: 0; font-family: "Source Sans Pro", system-ui, sans-serif; color: var(--text); background: transparent; }
+  .row { display: flex; align-items: center; gap: 14px; padding: 6px 2px; flex-wrap: wrap; }
+  button { font-size: 17px; font-weight: 600; padding: 11px 22px; border-radius: 24px; border: 0;
+           background: var(--primary); color: #fff; cursor: pointer; min-width: 128px; }
+  button:hover { filter: brightness(1.08); }
+  button:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
+  button.live { background: var(--live); }
+  #level { width: 120px; height: 8px; background: var(--track); border-radius: 4px; overflow: hidden; }
+  #bar { height: 100%; width: 0; background: #16a34a; transition: width 60ms linear; }
+  #status { font-size: 16px; color: var(--muted); }
 </style>
 </head>
 <body>
 <div class="row">
-  <button id="btn">🎙️ Speak</button>
+  <button id="btn" aria-label="Start or stop listening">🎙️ Ask</button>
   <div id="level"><div id="bar"></div></div>
-  <span id="status">Click, ask your question, then just stop talking.</span>
+  <span id="status" role="status" aria-live="polite">Press Ask, say your question, then just stop talking.</span>
 </div>
 <script>
 // Voice activity detection in the browser: record until the speaker has been silent
@@ -33,6 +35,14 @@ const btn = document.getElementById("btn"), statusEl = document.getElementById("
 window.addEventListener("message", (e) => {
   if (!e.data || e.data.type !== "streamlit:render") return;
   args = { ...args, ...e.data.args };
+  const th = e.data.theme;
+  if (th) {
+    const r = document.documentElement.style, dark = th.base === "dark";
+    if (th.primaryColor) r.setProperty("--primary", th.primaryColor);
+    if (th.textColor) r.setProperty("--text", th.textColor);
+    r.setProperty("--muted", dark ? "#a3a8b8" : "#5f6370");
+    r.setProperty("--track", dark ? "#3a3b44" : "#e6e7ec");
+  }
   // Auto-listen once per turn (used after a spoken clarification question).
   if (args.autostart_ms >= 0 && args.turn !== lastAutoTurn && !rec) {
     lastAutoTurn = args.turn;
@@ -100,8 +110,8 @@ function stop(manual) {
   const r = rec; if (!r) return;
   rec = null;
   r.proc.disconnect(); r.src.disconnect(); r.stream.getTracks().forEach((t) => t.stop());
-  btn.textContent = "🎙️ Speak"; btn.classList.remove("live"); bar.style.width = "0";
-  if (!r.speaking) { statusEl.textContent = "I didn't hear anything. Click and try again."; r.ctx.close(); return; }
+  btn.textContent = "🎙️ Ask"; btn.classList.remove("live"); bar.style.width = "0";
+  if (!r.speaking) { statusEl.textContent = "I didn't hear anything. Press Ask and try again."; r.ctx.close(); return; }
   statusEl.textContent = "Got it, working…";
   const wav = encodeWav(r.chunks, r.ctx.sampleRate, 16000);
   r.ctx.close();

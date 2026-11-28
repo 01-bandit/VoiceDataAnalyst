@@ -1,0 +1,10 @@
+# One calm primary (indigo) for actions, so red keeps meaning "recording" or "error".
+# Both themes are defined, so the app still follows the system's light or dark mode.
+[theme.light]
+primaryColor = "#4F46E5"
+
+[theme.dark]
+primaryColor = "#4F46E5"
+
+[client]
+toolbarMode = "minimal"

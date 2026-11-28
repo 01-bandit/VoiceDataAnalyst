@@ -79,31 +79,39 @@ def wav_seconds(wav: bytes) -> float:
 PLAYER = """
 <style>
   body {{ margin: 0; font-family: "Source Sans Pro", system-ui, sans-serif; background: transparent; }}
-  button {{ font-size: 14px; padding: 6px 14px; border-radius: 18px; border: 1px solid #ff4b4b;
-           background: #fff; color: #ff4b4b; cursor: pointer; }}
-  button:hover {{ background: #ff4b4b; color: #fff; }}
-  @media (prefers-color-scheme: dark) {{ button {{ background: #262730; }} }}
+  button {{ font-size: 15px; padding: 6px 14px; border-radius: 18px; border: 1px solid #c7c9d1;
+           background: transparent; color: inherit; cursor: pointer; }}
+  button:hover {{ border-color: #dc2626; color: #dc2626; }}
+  button:focus-visible {{ outline: 2px solid #4F46E5; outline-offset: 2px; }}
+  body {{ color: #31333f; }}
+  @media (prefers-color-scheme: dark) {{ body {{ color: #fafafa; }} button {{ border-color: #4a4c55; }} }}
 </style>
 <audio id="a" src="data:audio/wav;base64,{b64}"></audio>
-<button id="stop" style="display:{show}">⏹ Stop speaking</button>
+<button id="stop" style="display:{show}" aria-label="Stop the spoken answer">⏹ Stop speaking</button>
 <script>
-// Every clip of an answer, and the mic, share one channel. "stop" silences all clips, including
-// ones still waiting to start. The newest clip owns the button: when a later clip loads it says
-// "busy" and the earlier clip hides its own button, so only one button shows at a time.
-const ch = new BroadcastChannel("vda-speech");
-const a = document.getElementById("a"), btn = document.getElementById("stop");
-const hide = () => {{ btn.style.display = "none"; }};
-let stopped = false;
-const timer = setTimeout(() => {{ if (!stopped) a.play().catch(hide); }}, {delay_ms});
-a.onended = hide;
-const stop = () => {{ stopped = true; clearTimeout(timer); a.pause(); hide(); }};
+// All clips of an answer, and the mic, share one channel. "stop" silences every clip, including
+// ones still waiting to start. Only the first clip shows the button; later clips say "busy" while
+// they wait or play and "idle" when done, so the button stays until the whole answer has been read.
+const ch = new BroadcastChannel("vda-speech"), me = Math.random().toString(36).slice(2);
+const a = document.getElementById("a"), btn = document.getElementById("stop"), others = new Set();
+let mineDone = false, stopped = false;
+const refresh = () => {{ if (stopped || (mineDone && others.size === 0)) btn.style.display = "none"; }};
+const finish = () => {{
+  if (mineDone) return;
+  mineDone = true; ch.postMessage({{ type: "idle", id: me }});
+  setTimeout(refresh, 1500);   // give the rest of the answer a moment to arrive
+}};
+const timer = setTimeout(() => {{ if (!stopped) a.play().catch(finish); }}, {delay_ms});
+a.onended = finish;
+const stop = () => {{ stopped = true; clearTimeout(timer); a.pause(); finish(); refresh(); }};
 ch.onmessage = (m) => {{
-  const type = (m.data || {{}}).type;
-  if (type === "stop") stop();
-  else if (type === "busy") hide();
+  const d = m.data || {{}};
+  if (d.type === "stop") stop();
+  else if (d.type === "busy") others.add(d.id);
+  else if (d.type === "idle") {{ others.delete(d.id); refresh(); }}
 }};
 btn.onclick = () => {{ ch.postMessage({{ type: "stop" }}); stop(); }};
-ch.postMessage({{ type: "busy" }});
+ch.postMessage({{ type: "busy", id: me }});
 </script>
 """
 
@@ -111,137 +119,207 @@ ch.postMessage({{ type: "busy" }});
 def play(wav: bytes, delay_ms: int = 0, key: str = "", stop_button: bool = False):
     """Autoplay a clip after `delay_ms` (used to queue the rest of the answer after the first sentence).
 
-    With stop_button, the clip shows a "Stop speaking" button (until it ends, or a later clip takes
-    over) that silences every clip of the answer, including ones not started yet. The mic stops it too.
+    With stop_button, the clip shows a "Stop speaking" button until the whole answer has been read;
+    it silences every clip of the answer, including ones not started yet. The mic stops it too.
     """
     b64 = base64.b64encode(wav).decode()
     components.html(PLAYER.format(b64=b64, key=key, delay_ms=int(delay_ms),
                                   show="inline-block" if stop_button else "none"),
-                    height=44 if stop_button else 0)
+                    height=40 if stop_button else 0)
 
 
-# ---------------------------------------------------------------- sidebar: data sources
+CHART = "#6366F1"   # indigo with >= 4:1 contrast on both the light and the dark background
+EXAMPLES = ["What are the top 5 products by revenue?", "Show revenue by month for the last year",
+            "How many customers are there in each state?"]
+
+
+def confirm(label: str, question: str, action: str, key: str) -> bool:
+    """A destructive action behind a popover that asks first (never act on the first click)."""
+    with st.popover(label, use_container_width=False):
+        st.warning(question, icon=":material/warning:")
+        return st.button(action, key=key, type="primary", icon=":material/delete:")
+
+
+# ---------------------------------------------------------------- sidebar
 with st.sidebar:
-    st.header("Data sources")
-    if st.session_state.llm_error:
-        st.error(st.session_state.llm_error)
-    elif analyst.llm is not None:
-        st.caption(f"LLM: {analyst.llm.model}")
+    st.subheader("Data sources", anchor=False)
     for err in st.session_state.source_errors:
-        st.warning(err)
+        st.warning(err, icon=":material/error:")
+    if not cat.profiles:
+        st.caption("Nothing connected yet.")
     for name, prof in list(cat.profiles.items()):
-        with st.expander(f"**{name}** · {prof.source.kind} · {len(prof.tables)} tables"):
-            st.caption(", ".join(sorted(prof.tables)))
-            if st.button("Disconnect", key=f"rm_{name}"):
+        with st.expander(f"**{name}** · {prof.source.kind} · {len(prof.tables)} tables", icon=":material/database:"):
+            st.markdown(", ".join(f"`{t}`" for t in sorted(prof.tables)))
+            if confirm("Disconnect", f"Disconnect **{name}**? You can connect it again later.",
+                       "Disconnect", key=f"rm_{name}"):
                 cat.remove_source(name)
                 if st.session_state.uploads is prof.source:
                     st.session_state.uploads = None
                 analyst.reset()
                 st.rerun()
 
-    with st.form("connect", clear_on_submit=True):
-        st.caption("Connect with a connection string or a file path")
-        name = st.text_input("Name", placeholder="sales")
-        target = st.text_input("Connection", placeholder="postgresql://user:pass@localhost:5432/db  or  data/shop.sqlite")
-        if st.form_submit_button("Connect") and target:
-            try:
-                with st.spinner("Profiling the database…"):
-                    p = cat.add_source(open_source(name or f"source{len(cat.profiles) + 1}", target))
-                st.success(f"Connected: {len(p.tables)} tables, {len(p.values):,} domain values indexed")
-            except Exception as e:
-                st.error(f"Could not connect: {e}")
-
-    files = st.file_uploader("Or upload CSV / SQLite / DuckDB files", type=["csv", "db", "sqlite", "sqlite3", "duckdb"],
-                             accept_multiple_files=True)
-    if files and st.button("Add uploaded files"):
-        updir = Path(tempfile.gettempdir()) / "vda_uploads"
-        updir.mkdir(exist_ok=True)
-        csvs = []
-        for f in files:
-            path = updir / f.name
-            path.write_bytes(f.getvalue())
-            if path.suffix.lower() == ".csv":
-                csvs.append(path)
-            else:
+    with st.expander("Connect a database", icon=":material/add_link:", expanded=not cat.profiles):
+        with st.form("connect", clear_on_submit=True, border=False):
+            name = st.text_input("Name", placeholder="sales")
+            target = st.text_input("Connection string or file path",
+                                   placeholder="postgresql://user:pass@localhost:5432/db")
+            st.caption("Also accepts a path such as data/shop.sqlite or data/shop.duckdb.")
+            if st.form_submit_button("Connect", type="primary") and target:
                 try:
-                    cat.add_source(open_source(path.stem, str(path)))
+                    with st.spinner("Profiling the database…"):
+                        p = cat.add_source(open_source(name or f"source{len(cat.profiles) + 1}", target))
+                    st.success(f"Connected: {len(p.tables)} tables, {len(p.values):,} domain values indexed")
                 except Exception as e:
-                    st.error(f"{f.name}: {e}")
-        if csvs:
-            # All CSVs live together in one DuckDB source so they can be joined.
-            old = st.session_state.uploads
-            src = DuckDBSource("uploads")
-            if old is not None:
-                for t in old.tables():
-                    src.con.register("_tmp", old.con.table(t).df())
-                    src.con.execute(f"CREATE OR REPLACE TABLE {src.quote(t)} AS SELECT * FROM _tmp")
-                    src.con.unregister("_tmp")
-                cat.remove_source("uploads")
-            for c in csvs:
-                src.add_csv(c)
-            cat.add_source(src)
-            st.session_state.uploads = src
-        st.rerun()
+                    st.error(f"Could not connect: {e}")
 
-    st.divider()
+    with st.expander("Upload files", icon=":material/upload_file:"):
+        files = st.file_uploader("CSV, SQLite or DuckDB", type=["csv", "db", "sqlite", "sqlite3", "duckdb"],
+                                 accept_multiple_files=True)
+        if files and st.button("Add uploaded files", type="primary"):
+            updir = Path(tempfile.gettempdir()) / "vda_uploads"
+            updir.mkdir(exist_ok=True)
+            csvs = []
+            for f in files:
+                path = updir / f.name
+                path.write_bytes(f.getvalue())
+                if path.suffix.lower() == ".csv":
+                    csvs.append(path)
+                else:
+                    try:
+                        cat.add_source(open_source(path.stem, str(path)))
+                    except Exception as e:
+                        st.error(f"{f.name}: {e}")
+            if csvs:
+                # All CSVs live together in one DuckDB source so they can be joined.
+                old = st.session_state.uploads
+                src = DuckDBSource("uploads")
+                if old is not None:
+                    for t in old.tables():
+                        src.con.register("_tmp", old.con.table(t).df())
+                        src.con.execute(f"CREATE OR REPLACE TABLE {src.quote(t)} AS SELECT * FROM _tmp")
+                        src.con.unregister("_tmp")
+                    cat.remove_source("uploads")
+                for c in csvs:
+                    src.add_csv(c)
+                cat.add_source(src)
+                st.session_state.uploads = src
+            st.rerun()
+
+    st.subheader("Voice", anchor=False)
     pause_s = st.slider("Stop listening after a pause of (seconds)", 0.8, 3.0, 1.8, 0.1,
                         help="Raise this if the mic cuts you off before you finish.")
-    if st.button("New conversation"):
+    with st.expander("Mic not working? Record manually", icon=":material/mic_external_on:"):
+        manual = st.audio_input("Push to talk", key=f"manual{len(st.session_state.turns)}")
+
+    st.subheader("Conversation", anchor=False)
+    if st.session_state.turns and confirm("New conversation", "Clear this conversation and start over?",
+                                          "Clear and start over", key="reset"):
         analyst.reset()
         st.session_state.turns = []
         st.rerun()
+    elif not st.session_state.turns:
+        st.caption("Follow-up questions build on earlier answers until you start a new conversation.")
 
 
 # ---------------------------------------------------------------- main
-st.title("🎙️ Voice Data Analyst")
-st.caption("Ask a business question out loud. Speech recognition and voice run on this laptop.")
+st.title("Voice Data Analyst", anchor=False)
+llm_badge = (":red-badge[:material/error: LLM not configured]" if st.session_state.llm_error
+             else f":violet-badge[:material/psychology: {analyst.llm.model}]")
+n = len(cat.profiles)
+src_badge = (f":green-badge[:material/database: {n} source{'s' if n != 1 else ''} connected]" if n
+             else ":orange-badge[:material/database: no data source]")
+st.markdown("Ask a business question out loud. Speech recognition and the voice run locally on this laptop.  \n"
+            f"{llm_badge} {src_badge} :gray-badge[:material/graphic_eq: local Whisper + Piper]")
+if st.session_state.llm_error:
+    st.error(st.session_state.llm_error, icon=":material/error:")
 
+example, intro = None, st.empty()
 if not cat.profiles:
-    st.info("Connect a database or upload a CSV in the sidebar to begin.")
+    intro.info("Connect a database or upload a CSV in the sidebar to begin.", icon=":material/arrow_back:")
+elif not st.session_state.turns:
+    box = intro.container()
+    box.markdown("**Press 🎙️ Ask below and speak, or try one of these:**")
+    cols = box.columns(len(EXAMPLES))
+    for col, q in zip(cols, EXAMPLES):
+        if col.button(q, key=f"ex_{q}", use_container_width=True):
+            example = q
+
+
+STAGES = [("asr", "Speech to text"), ("vad_end_of_speech_wait", "Waiting for the end of speech"),
+          ("correction", "Domain word correction"), ("schema_selection", "Schema selection"),
+          ("plan_llm", "LLM plan"), ("sql_and_repair", "Run SQL (with any repair)"),
+          ("total_to_result", "Question → result"), ("explain_first_sentence_llm_plus_tts", "First spoken sentence"),
+          ("END_OF_QUESTION_TO_FIRST_AUDIO", "End of question → first audio"),
+          ("total_spoken_answer", "Whole answer")]
+
+
+def timings_table(timings: dict):
+    names = dict(STAGES)
+    order = {k: i for i, (k, _) in enumerate(STAGES)}
+    keys = sorted((k for k, v in timings.items() if isinstance(v, float) and k != "total"),
+                  key=lambda k: order.get(k, 50))
+    st.dataframe([{"Stage": names.get(k, k.replace("_", " ")), "Seconds": round(timings[k], 2)} for k in keys],
+                 hide_index=True, use_container_width=True)
+
+
+def render_chart(spec, df, idx):
+    if spec.kind == "metric":
+        v = df[spec.y].iloc[0]
+        st.metric(spec.y, f"{v:,.2f}" if isinstance(v, float) else v)
+        return
+    if spec.kind == "none":
+        return
+    if spec.kind == "pie":
+        fig = px.pie(df, names=spec.x, values=spec.y, hole=0.45)
+    else:
+        plot = {"bar": px.bar, "line": px.line, "scatter": px.scatter}[spec.kind]
+        kw = dict(color=spec.color) if spec.color else dict(color_discrete_sequence=[CHART])
+        fig = plot(df, x=spec.x, y=spec.y, **kw)
+        fig.update_yaxes(tickformat=",~s" if df[spec.y].abs().max() >= 10_000 else ",")
+    fig.update_layout(margin=dict(l=8, r=8, t=24, b=8), height=360, legend_title_text="")
+    st.plotly_chart(fig, use_container_width=True, key=f"chart{idx}")
 
 
 def render_turn(turn: dict, idx: int):
     ans = turn["answer"]
-    with st.chat_message("user"):
-        st.markdown(f"**Heard:** {turn['heard']}")
+    with st.chat_message("user", avatar=":material/person:"):
+        st.markdown(turn["heard"])
         if ans.correction and ans.correction.changed:
             fixes = ", ".join(f"“{m.heard}” → **{m.value}**" for m in ans.correction.changed)
-            st.caption(f"Corrected using database values: {fixes}")
-    with st.chat_message("assistant"):
-        icon = {"clarify": "❓", "refuse": "🛑", "error": "⚠️"}.get(ans.kind, "")
-        st.markdown(f"{icon} {turn['spoken']}")
+            st.markdown(f":material/spellcheck: Corrected using database values: {fixes}")
+    with st.chat_message("assistant", avatar=":material/graphic_eq:"):
+        if ans.kind == "refuse":
+            st.error(f"**Refused.** {turn['spoken']}", icon=":material/block:")
+        elif ans.kind == "clarify":
+            st.info(f"**Question for you:** {turn['spoken']}", icon=":material/help:")
+        elif ans.kind == "error":
+            st.warning(f"**Couldn't answer.** {turn['spoken']}", icon=":material/error:")
+        else:
+            st.markdown(turn["spoken"])
         if ans.kind == "result":
             if ans.assumptions:
-                st.caption(f"Assumed: {ans.assumptions}")
-            spec, df = ans.chart, ans.df
-            if spec.kind == "metric":
-                st.metric(spec.y, f"{df[spec.y].iloc[0]:,.2f}" if isinstance(df[spec.y].iloc[0], float)
-                          else df[spec.y].iloc[0])
-            elif spec.kind != "none":
-                plot = {"bar": px.bar, "line": px.line, "pie": None, "scatter": px.scatter}[spec.kind]
-                fig = (px.pie(df, names=spec.x, values=spec.y) if spec.kind == "pie"
-                       else plot(df, x=spec.x, y=spec.y, color=spec.color))
-                st.plotly_chart(fig, use_container_width=True, key=f"chart{idx}")
-            st.dataframe(df, use_container_width=True, hide_index=True)
-            with st.expander(f"SQL ran on **{ans.source}**"
-                             + (f" (fixed after {len(ans.attempts) - 1} failed attempt(s))" if len(ans.attempts) > 1 else "")):
+                st.markdown(f":material/info: *Assumed: {ans.assumptions}*")
+            render_chart(ans.chart, ans.df, idx)
+            st.dataframe(ans.df, use_container_width=True, hide_index=True)
+        first = turn["timings"].get("END_OF_QUESTION_TO_FIRST_AUDIO")
+        label = " · ".join(filter(None, [
+            f"SQL on {ans.source}" if ans.kind == "result" else "Details",
+            f"repaired {len(ans.attempts) - 1}×" if len(ans.attempts) > 1 else "",
+            f"first audio after {first:.1f} s" if first else ""]))
+        with st.expander(label, icon=":material/code:"):
+            if ans.sql:
                 st.code(ans.sql, language="sql")
-                for a in ans.attempts[:-1]:
-                    st.caption(f"Attempt {a['attempt']} failed: {a.get('error') or str(a.get('rows', 0)) + ' rows'}")
-                    st.code(a["sql"], language="sql")
-        with st.expander("Timings"):
-            st.json({k: round(v, 3) if isinstance(v, float) else v for k, v in turn["timings"].items()})
+            for a in ans.attempts[:-1]:
+                st.markdown(f":red-badge[:material/close: Attempt {a['attempt']} failed] "
+                            f"{a.get('error') or str(a.get('rows', 0)) + ' rows'}")
+                st.code(a["sql"], language="sql")
+            timings_table(turn["timings"])
 
 
 for i, t in enumerate(st.session_state.turns):
     render_turn(t, i)
 
-if analyst.pending_clarification:
-    st.info("Waiting for your answer to the question above. Just say it.")
-
 typed = st.chat_input("…or type a question")
-with st.expander("Mic not working? Record manually"):
-    manual = st.audio_input("Push to talk", key=f"manual{len(st.session_state.turns)}")
 
 
 def heard_from(wav: bytes, trailing_silence_s: float = 0.0):
@@ -272,9 +350,11 @@ elif manual is not None:
     if h != st.session_state.seen_audio:
         st.session_state.seen_audio = h
         question, heard_timings = heard_from(data)
-elif typed:
-    question = typed
-    log.info("TYPED %r", typed)
+elif typed or example:
+    question = typed or example
+    log.info("TYPED %r", question)
+if question and cat.profiles:
+    intro.empty()   # the examples have done their job once a question is asked
 
 def answer(question: str, heard_timings: dict) -> int:
     """Answer one question; returns the mic auto-start delay (ms) or -1."""
@@ -327,7 +407,7 @@ def answer(question: str, heard_timings: dict) -> int:
         from vda.speech import concat_wavs
 
         remaining_ms = max(0, int((wav_seconds(clips[0]) - (time.perf_counter() - started)) * 1000) + 150)
-        play(concat_wavs(clips[1:]), delay_ms=remaining_ms, key="rest", stop_button=True)
+        play(concat_wavs(clips[1:]), delay_ms=remaining_ms, key="rest")
     timings["total_spoken_answer"] = time.perf_counter() - t_start
     st.session_state.turns.append({"heard": question, "answer": ans, "spoken": " ".join(spoken) or ans.message,
                                    "timings": timings})
@@ -355,5 +435,6 @@ elif question:
         with st.expander("Error details"):
             st.exception(e)
 
-st.divider()
+if analyst.pending_clarification:
+    st.info("Waiting for your answer to the question above. Just say it.", icon=":material/hearing:")
 vad_mic(key="mic", silence_ms=int(pause_s * 1000), autostart_ms=autostart_ms, turn=len(st.session_state.turns))
