@@ -39,11 +39,14 @@ See [docs/architecture.md](docs/architecture.md) for the diagram and a step-by-s
 In short: **mic → Whisper → domain correction → schema selection → Gemini plan (sql / clarify / refuse) → sqlglot
 safety guard → read-only execution → self repair (≤2) → chart + table + SQL → spoken summary via Piper.**
 
-## Setup (Fedora / any Linux, Python 3.10+)
+## Setup (Fedora / any Linux, Python 3.10 to 3.12)
+
+Use Python 3.12. Newer Pythons (Fedora 43 ships 3.14) have no prebuilt wheel yet for `av`, which faster-whisper
+needs, so pip tries to compile it against FFmpeg and fails. On Fedora: `sudo dnf install -y python3.12`.
 
 ```bash
 git clone https://github.com/01-bandit/VoiceDataAnalyst.git && cd VoiceDataAnalyst
-python3 -m venv .venv && source .venv/bin/activate
+python3.12 -m venv .venv && source .venv/bin/activate && pip install -U pip
 pip install -r requirements.txt
 bash scripts/download_models.sh          # Piper voices + Whisper model (one time, ~600 MB)
 cp .env.example .env                      # then put your GEMINI_API_KEY in .env
