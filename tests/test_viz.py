@@ -14,3 +14,13 @@ def test_categories_are_bar_and_single_value_is_metric():
     assert choose_chart(pd.DataFrame({"city": ["a", "b"], "n": [1, 2]})).kind == "bar"
     assert choose_chart(pd.DataFrame({"n": [5]})).kind == "metric"
     assert choose_chart(pd.DataFrame({"name": ["x"], "city": ["y"]})).kind == "none"
+
+
+def test_pick_flash_prefers_newest_stable_full_flash():
+    from vda.llm import pick_flash
+
+    names = ["gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-flash-image",
+             "gemini-3-flash-preview", "gemini-2.5-pro", "gemini-embedding-001", "gemini-2.5-flash-preview-tts"]
+    assert pick_flash(names) == "gemini-3-flash-preview"
+    assert pick_flash([n for n in names if "3-" not in n]) == "gemini-2.5-flash"
+    assert pick_flash(["gemini-2.5-pro"]) is None

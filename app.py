@@ -90,6 +90,8 @@ with st.sidebar:
     st.header("Data sources")
     if st.session_state.llm_error:
         st.error(st.session_state.llm_error)
+    elif analyst.llm is not None:
+        st.caption(f"LLM: {analyst.llm.model}")
     for err in st.session_state.source_errors:
         st.warning(err)
     for name, prof in list(cat.profiles.items()):

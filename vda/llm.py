@@ -30,8 +30,29 @@ class GeminiLLM:
             raise RuntimeError("GEMINI_API_KEY is not set. Copy .env.example to .env and add your key.")
         self.types = types
         self.client = genai.Client(api_key=key)
-        self.model = model or settings.gemini_model
+        self.model = self._resolve_model(model or settings.gemini_model)
         self._thinking_ok = True
+
+    def _resolve_model(self, wanted: str) -> str:
+        """Use GEMINI_MODEL if this key can use it; otherwise pick the newest Flash model available.
+
+        Model names change often, so "auto" (or a name the key cannot use) falls back to
+        listing the models and choosing, instead of failing with a 404.
+        """
+        try:
+            names = [m.name.removeprefix("models/") for m in self.client.models.list()
+                     if "generateContent" in (getattr(m, "supported_actions", None) or ["generateContent"])]
+        except Exception:
+            return wanted if wanted != "auto" else "gemini-2.5-flash"
+        wanted = wanted.removeprefix("models/")
+        if wanted in names:
+            return wanted
+        best = pick_flash(names)
+        if not best:
+            raise RuntimeError(f"No Gemini Flash model is available to this key. Available: {', '.join(names[:20])}")
+        if wanted != "auto":
+            print(f"[vda] GEMINI_MODEL '{wanted}' is not available to this key; using '{best}' instead.")
+        return best
 
     def _config(self, system: str, json_mode: bool):
         kw = dict(temperature=0, system_instruction=system or None)
@@ -69,3 +90,18 @@ class GeminiLLM:
             return out
         except Exception:
             return None  # retrieval falls back to lexical scoring
+
+
+def pick_flash(names: list[str]) -> str | None:
+    """Newest general-purpose Flash model: prefers stable over preview, full Flash over Lite."""
+    skip = ("image", "tts", "audio", "live", "embedding", "thinking", "vision", "native", "robotics", "computer")
+    scored = []
+    for n in names:
+        m = re.match(r"^gemini-(\d+(?:\.\d+)?)-flash(-lite)?(.*)$", n)
+        if not m or any(k in n for k in skip):
+            continue
+        version, lite, rest = float(m.group(1)), bool(m.group(2)), m.group(3)
+        stable = not any(k in rest for k in ("preview", "exp"))
+        dated = bool(re.search(r"\d", rest))  # e.g. -preview-09-2025 or -001
+        scored.append(((not lite, version, stable, not dated), n))
+    return max(scored)[1] if scored else None

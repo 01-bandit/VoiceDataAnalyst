@@ -52,6 +52,12 @@ bash scripts/download_models.sh          # Piper voices + Whisper model (one tim
 cp .env.example .env                      # then put your GEMINI_API_KEY in .env
 ```
 
+`GEMINI_MODEL=auto` picks the newest Flash model your key can use, and the sidebar shows which one it chose.
+To see the models available to your key:
+```bash
+python -c "import os,dotenv; from google import genai; dotenv.load_dotenv(); [print(m.name) for m in genai.Client(api_key=os.environ['GEMINI_API_KEY']).models.list() if 'generateContent' in (m.supported_actions or [])]"
+```
+
 ### Databases for development
 
 1. **PostgreSQL** (Fedora):
