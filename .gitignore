@@ -1,0 +1,13 @@
+venv/
+.venv/
+__pycache__/
+*.pyc
+.env
+data/*
+!data/.gitkeep
+models/*
+!models/.gitkeep
+eval/audio/
+eval/results/
+.pytest_cache/
+.cache/
