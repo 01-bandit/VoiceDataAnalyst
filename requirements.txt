@@ -9,6 +9,7 @@ jellyfish>=1.0
 python-dotenv>=1.0
 pyyaml>=6.0
 # LLM API (allowed by the brief)
+anthropic>=2.14
 google-genai>=1.0
 # Local speech (must run locally)
 faster-whisper>=1.0
