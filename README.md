@@ -17,8 +17,8 @@ and a table, shows the SQL it ran, and explains the result by voice. It works on
 | Text to speech | Piper `en_US-lessac-medium` | **Local** (CPU) |
 | Domain word correction | rapidfuzz + metaphone over stored DB values | **Local** |
 | Schema profiling, safety guard, SQL execution, charts | Python, sqlglot, SQLAlchemy, DuckDB, pandas, Plotly | **Local** |
-| SQL planning, clarification, spoken explanation | Gemini (Flash) | API |
-| Table retrieval embeddings | `gemini-embedding-001` (falls back to local word overlap) | API |
+| SQL planning, clarification, spoken explanation | Groq (`openai/gpt-oss-120b`, then other Groq models) or Gemini (Flash), set by `LLM_PROVIDER` | API |
+| Table retrieval embeddings | `gemini-embedding-001` with Gemini; local IDF word overlap with Groq (no embeddings API) | API / **Local** |
 
 Supported sources: **PostgreSQL**, **SQLite**, **DuckDB** files, and **CSV uploads** (loaded into DuckDB).
 Several can be connected at once; the system decides which one holds the answer and writes SQL in its dialect.
@@ -27,16 +27,16 @@ Several can be connected at once; the system decides which one holds the answer 
 
 ```mermaid
 flowchart LR
-    MIC[Mic] --> ASR[Whisper<br/>local] --> COR[Domain word<br/>correction] --> SEL[Schema<br/>selection] --> PLAN{Gemini plan}
+    MIC[Mic] --> ASR[Whisper<br/>local] --> COR[Domain word<br/>correction] --> SEL[Schema<br/>selection] --> PLAN{LLM plan<br/>Groq or Gemini}
     CAT[(Profiled sources:<br/>Postgres, SQLite,<br/>DuckDB, CSV)] --> COR & SEL
     PLAN -- sql --> GUARD[sqlglot<br/>safety guard] --> RUN[Read-only<br/>execution] --> VIZ[Chart, table,<br/>SQL, facts]
     RUN -- error --> REP[Self repair ≤2] --> PLAN
     PLAN -- clarify / refuse --> TTS
-    VIZ --> EXP[Spoken summary<br/>Gemini stream] --> TTS[Piper<br/>local] --> SPK[Speaker]
+    VIZ --> EXP[Spoken summary<br/>LLM stream] --> TTS[Piper<br/>local] --> SPK[Speaker]
 ```
 
 See [docs/architecture.md](docs/architecture.md) for the diagram and a step-by-step description.
-In short: **mic → Whisper → domain correction → schema selection → Gemini plan (sql / clarify / refuse) → sqlglot
+In short: **mic → Whisper → domain correction → schema selection → LLM plan (sql / clarify / refuse) → sqlglot
 safety guard → read-only execution → self repair (≤2) → chart + table + SQL → spoken summary via Piper.**
 
 ## Setup (Fedora / any Linux, Python 3.10 to 3.12)
@@ -49,10 +49,15 @@ git clone https://github.com/01-bandit/VoiceDataAnalyst.git && cd VoiceDataAnaly
 python3.12 -m venv .venv && source .venv/bin/activate && pip install -U pip
 pip install -r requirements.txt
 bash scripts/download_models.sh          # Piper voices + Whisper model (one time, ~600 MB)
-cp .env.example .env                      # then put your GEMINI_API_KEY in .env
+cp .env.example .env                      # then put your GROQ_API_KEY (or GEMINI_API_KEY) in .env
 ```
 
-`GEMINI_MODEL=auto` picks the newest Flash model your key can use, and the sidebar shows which one it chose.
+**Choosing the LLM.** `LLM_PROVIDER=auto` uses Groq when `GROQ_API_KEY` is set and Gemini otherwise; set it to
+`groq` or `gemini` to force one. With Groq, `GROQ_MODEL=auto` starts with `openai/gpt-oss-120b` (at low reasoning
+effort) and, because the free tier's limits are per model, moves to `llama-3.3-70b-versatile` and the other Groq
+models when one answers 429, waiting out that model for as long as Groq's `retry-after` header says.
+
+With Gemini, `GEMINI_MODEL=auto` picks the newest Flash model your key can use, and the sidebar shows which one it chose.
 To see the models available to your key:
 ```bash
 python -c "import os,dotenv; from google import genai; dotenv.load_dotenv(); [print(m.name) for m in genai.Client(api_key=os.environ['GEMINI_API_KEY']).models.list() if 'generateContent' in (m.supported_actions or [])]"
@@ -95,7 +100,7 @@ just a connection string or a file; no setup is needed for it.
 ## Tests and evaluation
 
 ```bash
-pytest -q                                  # 46 tests: guard, correction, profiling, retrieval, agent loop, charts
+pytest -q                                  # 60 tests: guard, correction, profiling, retrieval, agent loop, charts
 python eval/make_audio.py                  # speak the 50 evaluation questions with 3 local Piper voices
 python eval/run_eval.py                    # Whisper -> full pipeline; writes eval/results/summary.md
 ```
@@ -115,7 +120,7 @@ vda/guard.py         SQL safety guard
 vda/agent.py         planner, self repair, clarification, follow-ups, spoken explanation
 vda/viz.py           chart choice and computed facts
 vda/speech.py        local Whisper and Piper
-vda/llm.py           Gemini wrapper
+vda/llm.py           Groq and Gemini wrappers (same interface, model fallback)
 scripts/             data loading and model download
 eval/                evaluation questions, audio generation, runner
 tests/               pytest suite (no API key or audio needed)

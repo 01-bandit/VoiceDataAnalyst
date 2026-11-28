@@ -8,7 +8,7 @@ _NLP course project, Fall 2026. Author: Hammad (reg. no. _fill in_)._
 
 The Voice Data Analyst lets a person ask a business question out loud and get an answer from a database they did
 not have to understand: a chart, a table, the SQL that was run, and a short spoken explanation. Speech recognition
-and speech synthesis run locally. An LLM (Gemini) plans the query and writes the explanation, but it never touches
+and speech synthesis run locally. An LLM (Groq, or Gemini as an alternative) plans the query and writes the explanation, but it never touches
 the database directly. Every query passes a structural safety guard and runs on a read-only connection.
 
 ## 2. Core modules
@@ -19,7 +19,7 @@ the database directly. Every query passes a structural safety guard and runs on 
 | 2 | Domain word correction | Index of distinct values from text columns with ≤5,000 distinct values. Phrases of 1–4 words are matched by edit similarity (rapidfuzz ratio ≥ 88) or by sound (metaphone key equal and ratio ≥ 70). Phrases made of common English words are skipped. Matches are replaced with the stored spelling and passed to the planner with their table and column. |
 | 3 | Schema understanding | On connect, each table is profiled: row count, column types, distinct counts, null share, top values, min/max for numbers and dates, declared foreign keys, and inferred joins (same column name and unique on one side, or `x_id → x.id`). For each question, tables are ranked by embedding similarity + IDF-weighted word overlap + domain-value hits. The top 5 and their one-hop neighbours (max 9) go into the prompt. |
 | 4 | Multiple data sources | Adapters for PostgreSQL, SQLite, DuckDB files and CSV uploads (DuckDB in memory, so uploaded CSVs can be joined with each other). Retrieval groups tables by source and the planner names the source. The guard checks the SQL against that source's tables, in its sqlglot dialect. |
-| 5 | Question to SQL | Gemini returns JSON with `action`, `source`, `sql`, `assumptions`, and a chart hint, at temperature 0. Relative time is interpreted against the latest date in the data, which the profile shows. |
+| 5 | Question to SQL | The LLM returns JSON with `action`, `source`, `sql`, `assumptions`, and a chart hint, at temperature 0. Relative time is interpreted against the latest date in the data, which the profile shows. |
 | 6 | Self repair | Database errors, unknown tables, parse errors, and empty or all-NULL results are sent back with the failed SQL. At most 2 retries; an empty result gets only one retry, after which it is accepted as a real answer. Unsafe SQL is never repaired: it is refused. |
 | 7 | Spoken clarification | The planner may return `clarify` with a question of at most 15 words that offers options. The original question is kept, and the user's spoken reply is appended to it. The planner is told never to clarify twice. |
 | 8 | Chart, table, spoken explanation | A chart is chosen from the result shape (single value → metric, time column → line, ≤40 categories → bar or pie, two numbers → scatter). pandas computes the facts (total, mean, max with its share and gap from average, first-to-last change), so the LLM never does arithmetic. The explanation is streamed and split into sentences. Piper speaks the first sentence while the rest is still generated. The SQL is always shown. |
@@ -114,7 +114,7 @@ it got the answer.
 
 ### 5.5 Societal and ethical impact
 
-- **Privacy**: question text, schema descriptions, sample values, and result facts are sent to the Gemini API. For
+- **Privacy**: question text, schema descriptions, sample values, and result facts are sent to the LLM API (Groq or Gemini). For
   personal or confidential databases this is a data transfer to a third party, and it may need consent or a data
   processing agreement (e.g. under GDPR). Audio never leaves the laptop. The guard blocks bulk listing of contact
   details and secret-looking columns, but it cannot recognise every kind of personal data.

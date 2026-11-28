@@ -20,7 +20,7 @@ flowchart LR
         VIZ["Chart chooser + facts<br/>(pandas computes the numbers)"]
     end
 
-    subgraph API["Gemini API (allowed)"]
+    subgraph API["LLM API: Groq or Gemini (allowed)"]
         PLAN["Planner: sql | clarify | refuse<br/>+ follow-up editing"]
         EXP["Spoken explanation<br/>(streamed)"]
         EMB["Embeddings"]
@@ -50,7 +50,7 @@ flowchart LR
 | 1. Voice input | `vda/speech.py` | Whisper transcribes the recording locally. A list of short domain values (categories, cities) is passed as `initial_prompt` to bias recognition. |
 | 2. Domain word correction | `vda/correction.py` | Every 1 to 4 word phrase is compared with the values stored in the databases, by spelling and by sound. "sow paolo" becomes `sao paulo`. The matches also tell the planner which table and column hold each value. |
 | 3. Schema selection | `vda/catalog.py` | Each table description is scored against the question (embeddings + weighted word overlap + value hits). The top tables and their join neighbours go into the prompt, grouped by data source. |
-| 4. Plan | `vda/agent.py` | Gemini returns JSON: `sql` (with the source and dialect), `clarify` (a short spoken question), or `refuse`. The last three questions and their SQL are included so follow-ups edit the previous query. |
+| 4. Plan | `vda/agent.py` | The LLM (Groq or Gemini) returns JSON: `sql` (with the source and dialect), `clarify` (a short spoken question), or `refuse`. The last three questions and their SQL are included so follow-ups edit the previous query. |
 | 5. Guard | `vda/guard.py` | sqlglot parses the SQL. Only one read-only SELECT over known tables passes. Dangerous SQL is refused, never repaired. |
 | 6. Execute | `vda/sources.py` | Read-only connection (Postgres `default_transaction_read_only`, SQLite `mode=ro`), row limit 1000, timeout 15 s. |
 | 7. Self repair | `vda/agent.py` | A database error, unknown table, or empty result is sent back to the LLM with the error. At most 2 retries. |

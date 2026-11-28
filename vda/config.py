@@ -9,6 +9,9 @@ load_dotenv()
 
 @dataclass(frozen=True)
 class Settings:
+    llm_provider: str = os.getenv("LLM_PROVIDER", "auto")
+    groq_api_key: str = os.getenv("GROQ_API_KEY", "")
+    groq_model: str = os.getenv("GROQ_MODEL", "auto")
     gemini_api_key: str = os.getenv("GEMINI_API_KEY", "")
     gemini_model: str = os.getenv("GEMINI_MODEL", "auto")
     gemini_embed_model: str = os.getenv("GEMINI_EMBED_MODEL", "gemini-embedding-001")

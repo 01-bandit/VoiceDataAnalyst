@@ -1,4 +1,4 @@
-"""Thin wrapper around the Gemini API so the rest of the code can be tested with a fake."""
+"""Thin wrappers around the Groq and Gemini APIs so the rest of the code can be tested with a fake."""
 from __future__ import annotations
 
 import json
@@ -31,15 +31,63 @@ OFFLINE_GUESS = ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-
 
 
 class LLMUnavailable(RuntimeError):
-    """Every model we tried was overloaded (Google 503 / 429)."""
+    """Every model we tried was overloaded or rate limited (503, 429, ...)."""
 
     def __init__(self, tried: list[str]):
         self.tried = tried
-        super().__init__("Gemini is overloaded right now (tried " + ", ".join(tried) + "). "
+        super().__init__("The LLM is overloaded right now (tried " + ", ".join(tried) + "). "
                          "Please ask again in a few seconds.")
 
 
-class GeminiLLM:
+class _ModelChain:
+    """Shared fallback logic: try the current model, and if the provider says it is busy, move on to
+    the next one, keeping whichever answers. Subclasses set self.model / self.fallbacks and
+    implement _call_once(fn, model, prompt, system, json_mode)."""
+
+    total_budget_s = TOTAL_BUDGET_S
+    model: str
+    fallbacks: list[str]
+
+    def _call(self, fn, prompt, system, json_mode, first_chunk=False):
+        """Call the current model. If the provider says it is overloaded (503/529/429/5xx), move on
+        to the next model, and keep using whichever one answers."""
+        tried, last, deadline = [], None, time.monotonic() + self.total_budget_s
+        chain = [self.model] + [m for m in self.fallbacks if m != self.model]
+        cooling = getattr(self, "_cooldown", {})
+        # Models that were busy in the last few minutes go to the back of the queue.
+        chain = ([m for m in chain if cooling.get(m, 0) < time.monotonic()]
+                 + [m for m in chain if cooling.get(m, 0) >= time.monotonic()])[:5]
+        for model in chain:
+            if tried and time.monotonic() > deadline:
+                break
+            tried.append(model)
+            t0 = time.monotonic()
+            try:
+                r = self._call_once(fn, model, prompt, system, json_mode)
+                if first_chunk:  # for streams, an overload error only appears on the first chunk
+                    it = iter(r)
+                    r = _prepend(next(it, None), it)
+                if model != self.model:
+                    log.warning("LLM %s busy; switched to %s", self.model, model)
+                    self.model = model
+                return r
+            except Exception as e:
+                gone = _is_gone(e)
+                if not (gone or _is_overload(e)):
+                    raise
+                last = e
+                log.warning("LLM %s %s after %.1fs: %s", model, "not usable" if gone else "busy",
+                            time.monotonic() - t0, str(e)[:160])
+                cooling = {**cooling, model: time.monotonic() + self._cooldown_s(e, gone)}
+                self._cooldown = cooling
+                time.sleep(0.3)
+        raise LLMUnavailable(tried) from last
+
+    def _cooldown_s(self, e, gone) -> float:
+        return GONE_COOLDOWN_S if gone else COOLDOWN_S
+
+
+class GeminiLLM(_ModelChain):
     def __init__(self, api_key: str | None = None, model: str | None = None):
         from google import genai
         from google.genai import types
@@ -106,41 +154,6 @@ class GeminiLLM:
                 return fn(model=model, contents=prompt, config=self._config(system, json_mode, model))
             raise
 
-    def _call(self, fn, prompt, system, json_mode, first_chunk=False):
-        """Call the current model. If Google says it is overloaded (503/429/5xx), move on to the
-        next Flash model, and keep using whichever one answers."""
-        tried, last, deadline = [], None, time.monotonic() + TOTAL_BUDGET_S
-        chain = [self.model] + [m for m in self.fallbacks if m != self.model]
-        cooling = getattr(self, "_cooldown", {})
-        # Models that were busy in the last few minutes go to the back of the queue.
-        chain = ([m for m in chain if cooling.get(m, 0) < time.monotonic()]
-                 + [m for m in chain if cooling.get(m, 0) >= time.monotonic()])[:5]
-        for model in chain:
-            if tried and time.monotonic() > deadline:
-                break
-            tried.append(model)
-            t0 = time.monotonic()
-            try:
-                r = self._call_once(fn, model, prompt, system, json_mode)
-                if first_chunk:  # for streams, an overload error only appears on the first chunk
-                    it = iter(r)
-                    r = _prepend(next(it, None), it)
-                if model != self.model:
-                    log.warning("LLM %s busy; switched to %s", self.model, model)
-                    self.model = model
-                return r
-            except Exception as e:
-                gone = _is_gone(e)
-                if not (gone or _is_overload(e)):
-                    raise
-                last = e
-                log.warning("LLM %s %s after %.1fs: %s", model, "not usable" if gone else "busy",
-                            time.monotonic() - t0, str(e)[:160])
-                cooling = {**cooling, model: time.monotonic() + (GONE_COOLDOWN_S if gone else COOLDOWN_S)}
-                self._cooldown = cooling
-                time.sleep(0.3)
-        raise LLMUnavailable(tried) from last
-
     def json(self, prompt: str, system: str = "") -> dict:
         r = self._call(self.client.models.generate_content, prompt, system, True)
         return parse_json(r.text or "{}")
@@ -161,6 +174,157 @@ class GeminiLLM:
             return None  # retrieval falls back to lexical scoring
 
 
+# Groq models, best for SQL first. Each model has its own free-tier rate limit, so when one answers
+# 429 the next one usually still has room. Names Groq does not list for this key are skipped.
+GROQ_PREFERRED = (
+    "openai/gpt-oss-120b",
+    "llama-3.3-70b-versatile",
+    "moonshotai/kimi-k2-instruct-0905",
+    "moonshotai/kimi-k2-instruct",
+    "qwen/qwen3-32b",
+    "meta-llama/llama-4-maverick-17b-128e-instruct",
+    "openai/gpt-oss-20b",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "llama-3.1-8b-instant",
+)
+GROQ_SKIP = ("whisper", "tts", "guard", "playai", "orpheus", "distil", "compound", "allam", "prompt-guard")
+GROQ_CALL_TIMEOUT_S = 20
+JSON_ONLY = "\n\nReply with one JSON object only, no other text."
+
+
+def groq_order(available: list[str]) -> list[str]:
+    """Preferred models that this key can use, then any other chat models Groq lists."""
+    avail = [n for n in available if not any(k in n.lower() for k in GROQ_SKIP)]
+    return [m for m in GROQ_PREFERRED if m in avail] + sorted(m for m in avail if m not in GROQ_PREFERRED)
+
+
+class GroqLLM(_ModelChain):
+    """Open models on Groq (free tier). Same interface and fallback behaviour as GeminiLLM.
+
+    Free-tier limits are per model and per minute, so a 429 (or a 413 "request too large for this
+    model's token limit") moves on to the next model, and that model sits out for as long as Groq's
+    retry-after header says. Groq has no embeddings endpoint, so embed() returns None and table
+    retrieval uses the local word-overlap scoring.
+    """
+
+    def __init__(self, api_key: str | None = None, model: str | None = None):
+        from groq import Groq
+
+        key = api_key or settings.groq_api_key
+        if not key:
+            raise RuntimeError("GROQ_API_KEY is not set. Add it to .env (see .env.example).")
+        # One SDK retry for network blips, then our own chain moves to the next model.
+        self.client = Groq(api_key=key, timeout=GROQ_CALL_TIMEOUT_S, max_retries=1)
+        wanted = (model or settings.groq_model or "auto").strip()
+        try:
+            names = [m.id for m in self.client.models.list().data if getattr(m, "active", True)]
+        except Exception:
+            names = list(GROQ_PREFERRED)
+        order = groq_order(names) or list(GROQ_PREFERRED)
+        if wanted != "auto" and wanted not in names:
+            log.warning("GROQ_MODEL %r not available to this key; using %r", wanted, order[0])
+        self.model = wanted if wanted in names else order[0]
+        self.fallbacks = [m for m in order if m != self.model]
+        log.info("LLM model=%s fallbacks=%s", self.model, self.fallbacks[:4])
+
+    def _kwargs(self, model, prompt, system, json_mode, stream):
+        msgs = [{"role": "system", "content": (system or "") + (JSON_ONLY if json_mode else "")},
+                {"role": "user", "content": prompt}]
+        if not msgs[0]["content"].strip():
+            msgs.pop(0)
+        kw = dict(model=model, messages=msgs, temperature=0, max_tokens=2048, stream=stream)
+        if json_mode and model not in getattr(self, "_no_json_mode", set()):
+            kw["response_format"] = {"type": "json_object"}
+        # Keep reasoning models quick and keep their reasoning out of the answer text.
+        if "gpt-oss" in model:
+            kw["reasoning_effort"] = "low"
+        elif "qwen3" in model:
+            kw["reasoning_effort"] = "none"
+        return kw
+
+    def _call_once(self, fn, model, prompt, system, json_mode):
+        stream = fn == "stream"
+        kw = self._kwargs(model, prompt, system, json_mode, stream)
+        try:
+            r = self.client.chat.completions.create(**kw)
+        except Exception as e:
+            text = str(e).lower()
+            code = getattr(e, "status_code", None)
+            if code == 400 and ("response_format" in text or "json" in text or "reasoning" in text):
+                # This model does not take JSON mode or the reasoning setting: drop both and retry.
+                self._no_json_mode = getattr(self, "_no_json_mode", set()) | {model}
+                kw.pop("response_format", None)
+                kw.pop("reasoning_effort", None)
+                r = self.client.chat.completions.create(**kw)
+            else:
+                raise
+        return _groq_text_stream(r) if stream else r
+
+    def _cooldown_s(self, e, gone):
+        retry = _retry_after(e)
+        return retry if retry is not None and not gone else super()._cooldown_s(e, gone)
+
+    def json(self, prompt: str, system: str = "") -> dict:
+        r = self._call("json", prompt, system, True)
+        return parse_json(_strip_think(r.choices[0].message.content or "") or "{}")
+
+    def stream(self, prompt: str, system: str = "") -> Iterator[str]:
+        for text in self._call("stream", prompt, system, False, first_chunk=True):
+            if text:
+                yield text
+
+    def embed(self, texts: list[str]) -> list[list[float]] | None:
+        return None  # no embeddings endpoint; retrieval uses lexical scoring
+
+
+def _groq_text_stream(r):
+    """Text deltas from a Groq stream, with any <think>...</think> section left out."""
+    thinking = False
+    for chunk in r:
+        if not chunk.choices:
+            continue
+        t, out = chunk.choices[0].delta.content or "", ""
+        while t:
+            if thinking:
+                end = t.find("</think>")
+                if end < 0:
+                    break
+                thinking, t = False, t[end + len("</think>"):]
+            else:
+                start = t.find("<think>")
+                if start < 0:
+                    out += t
+                    break
+                out, thinking, t = out + t[:start], True, t[start + len("<think>"):]
+        if out:
+            yield out
+
+
+def _strip_think(text: str) -> str:
+    return re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+
+
+def _retry_after(e) -> float | None:
+    """Seconds from Groq's retry-after header, if the error carries one."""
+    try:
+        v = e.response.headers.get("retry-after")
+        return min(float(v), COOLDOWN_S) if v is not None else None
+    except Exception:
+        return None
+
+
+def make_llm(provider: str | None = None) -> LLM:
+    """The LLM named by LLM_PROVIDER: groq, gemini, or auto (Groq if GROQ_API_KEY is set)."""
+    provider = (provider or settings.llm_provider or "auto").strip().lower()
+    if provider == "auto":
+        provider = "groq" if settings.groq_api_key else "gemini"
+    if provider == "groq":
+        return GroqLLM()
+    if provider in ("gemini", "google"):
+        return GeminiLLM()
+    raise RuntimeError(f"LLM_PROVIDER={provider!r} is not supported; use 'groq', 'gemini' or 'auto'.")
+
+
 def _is_gone(e: Exception) -> bool:
     """Listed but not usable by this key (retired, not offered to new users, no permission)."""
     code = getattr(e, "code", None) or getattr(e, "status_code", None)
@@ -171,8 +335,8 @@ def _is_gone(e: Exception) -> bool:
 def _is_overload(e: Exception) -> bool:
     code = getattr(e, "code", None) or getattr(e, "status_code", None)
     text = str(e).upper()
-    return code in (408, 429, 500, 502, 503, 504) or any(
-        k in text for k in ("UNAVAILABLE", "RESOURCE_EXHAUSTED", "OVERLOADED", "DEADLINE", "TIMEOUT", "TIMED OUT"))
+    return code in (408, 413, 429, 500, 502, 503, 504, 529) or any(
+        k in text for k in ("UNAVAILABLE", "RESOURCE_EXHAUSTED", "RATE_LIMIT", "OVERLOADED", "DEADLINE", "TIMEOUT", "TIMED OUT"))
 
 
 def _prepend(head, it):

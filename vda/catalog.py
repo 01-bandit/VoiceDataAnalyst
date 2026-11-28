@@ -1,7 +1,7 @@
 """The catalog holds every connected source and picks the schema parts a question needs.
 
 A large schema does not fit in a prompt, so for each question we score every table by
- - embedding similarity between the question and the table description (Gemini embeddings),
+ - embedding similarity between the question and the table description (Gemini embeddings; skipped with Groq, which has no embeddings API),
  - weighted word overlap (works offline, and catches exact column names),
  - a bonus when a corrected domain value lives in that table,
 then keep the top tables and add the tables they join to (one hop).
