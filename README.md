@@ -7,7 +7,7 @@ and a table, shows the SQL it ran, and explains the result by voice. It works on
 
 | Member | Registration number |
 |---|---|
-| Hammad | _fill in_ |
+| M. Hammad ur Rehman | 22I-2662 |
 
 ## Models, APIs, and what runs locally
 

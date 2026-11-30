@@ -12,3 +12,5 @@ eval/results/
 .pytest_cache/
 .cache/
 logs/
+.agents/
+.claude/
