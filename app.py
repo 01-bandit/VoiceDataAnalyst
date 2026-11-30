@@ -10,7 +10,6 @@ import time
 import wave
 from pathlib import Path
 
-import plotly.express as px
 import streamlit as st
 import streamlit.components.v1 as components
 
@@ -19,8 +18,11 @@ from vda.catalog import Catalog
 from vda.log import log
 from vda.mic import vad_mic
 from vda.sources import DuckDBSource, open_source
+from vda.theme import CSS, build_figure, hero, kpi_cards
+from vda.viz import compact, insights
 
-st.set_page_config(page_title="Voice Data Analyst", page_icon="🎙️", layout="wide")
+st.set_page_config(page_title="Voice Data Analyst", page_icon="🛍️", layout="wide")
+st.markdown(CSS, unsafe_allow_html=True)
 
 
 # ---------------------------------------------------------------- state
@@ -82,7 +84,7 @@ PLAYER = """
   button {{ font-size: 15px; padding: 6px 14px; border-radius: 18px; border: 1px solid #c7c9d1;
            background: transparent; color: inherit; cursor: pointer; }}
   button:hover {{ border-color: #dc2626; color: #dc2626; }}
-  button:focus-visible {{ outline: 2px solid #4F46E5; outline-offset: 2px; }}
+  button:focus-visible {{ outline: 2px solid #0D9488; outline-offset: 2px; }}
   body {{ color: #31333f; }}
   @media (prefers-color-scheme: dark) {{ body {{ color: #fafafa; }} button {{ border-color: #4a4c55; }} }}
 </style>
@@ -128,9 +130,10 @@ def play(wav: bytes, delay_ms: int = 0, key: str = "", stop_button: bool = False
                     height=40 if stop_button else 0)
 
 
-CHART = "#6366F1"   # indigo with >= 4:1 contrast on both the light and the dark background
-EXAMPLES = ["What are the top 5 products by revenue?", "Show revenue by month for the last year",
-            "How many customers are there in each state?"]
+EXAMPLES = [("🏆", "Best sellers", "What are the top 5 products by revenue?"),
+            ("📈", "Sales trend", "Show revenue by month for the last year"),
+            ("🗺️", "Customers", "How many customers are there in each state?"),
+            ("🚚", "Delivery", "What is the average delivery time by state?")]
 
 
 def confirm(label: str, question: str, action: str, key: str) -> bool:
@@ -222,14 +225,23 @@ with st.sidebar:
 
 
 # ---------------------------------------------------------------- main
-st.title("Voice Data Analyst", anchor=False)
-llm_badge = (":red-badge[:material/error: LLM not configured]" if st.session_state.llm_error
-             else f":violet-badge[:material/psychology: {analyst.llm.model}]")
 n = len(cat.profiles)
-src_badge = (f":green-badge[:material/database: {n} source{'s' if n != 1 else ''} connected]" if n
-             else ":orange-badge[:material/database: no data source]")
-st.markdown("Ask a business question out loud. Speech recognition and the voice run locally on this laptop.  \n"
-            f"{llm_badge} {src_badge} :gray-badge[:material/graphic_eq: local Whisper + Piper]")
+badges = [(f"LLM · {analyst.llm.model}", "ok") if not st.session_state.llm_error else ("LLM not configured", "bad"),
+          (f"{n} data source{'s' if n != 1 else ''} connected", "ok") if n else ("No data source yet", "warn"),
+          ("Local Whisper + Piper voice", "plain")]
+st.markdown(hero(badges), unsafe_allow_html=True)
+turns_so_far = st.session_state.turns
+if cat.profiles:
+    n_tables = sum(len(p.tables) for p in cat.profiles.values())
+    firsts = [t["timings"]["END_OF_QUESTION_TO_FIRST_AUDIO"] for t in turns_so_far
+              if t["timings"].get("END_OF_QUESTION_TO_FIRST_AUDIO")]
+    answered = sum(t["answer"].kind == "result" for t in turns_so_far)
+    st.markdown(kpi_cards([
+        ("Data sources", str(n), ", ".join(cat.profiles)[:40]),
+        ("Tables", str(n_tables), "profiled and searchable"),
+        ("Questions", str(len(turns_so_far)), f"{answered} answered with data"),
+        ("First audio", f"{sum(firsts) / len(firsts):.1f} s" if firsts else "–", "average, end of question → voice"),
+    ]), unsafe_allow_html=True)
 if st.session_state.llm_error:
     st.error(st.session_state.llm_error, icon=":material/error:")
 
@@ -237,11 +249,12 @@ example, intro = None, st.empty()
 if not cat.profiles:
     intro.info("Connect a database or upload a CSV in the sidebar to begin.", icon=":material/arrow_back:")
 elif not st.session_state.turns:
-    box = intro.container()
-    box.markdown("**Press 🎙️ Ask below and speak, or try one of these:**")
+    box = intro.container(key="examples")
+    box.markdown('<div class="vda-section">Press 🎙️ Ask below and speak, or start with one of these</div>',
+                 unsafe_allow_html=True)
     cols = box.columns(len(EXAMPLES))
-    for col, q in zip(cols, EXAMPLES):
-        if col.button(q, key=f"ex_{q}", use_container_width=True):
+    for col, (icon, tag, q) in zip(cols, EXAMPLES):
+        if col.button(f"{icon} **{tag}**\n\n{q}", key=f"ex_{q}", use_container_width=True):
             example = q
 
 
@@ -265,19 +278,16 @@ def timings_table(timings: dict):
 def render_chart(spec, df, idx):
     if spec.kind == "metric":
         v = df[spec.y].iloc[0]
-        st.metric(spec.y, f"{v:,.2f}" if isinstance(v, float) else v)
+        full = f"{v:,.2f}" if isinstance(v, float) else f"{v:,}" if isinstance(v, int) else str(v)
+        st.markdown(kpi_cards([(str(spec.y).replace("_", " "), compact(v), full)]), unsafe_allow_html=True)
         return
-    if spec.kind == "none":
-        return
-    if spec.kind == "pie":
-        fig = px.pie(df, names=spec.x, values=spec.y, hole=0.45)
-    else:
-        plot = {"bar": px.bar, "line": px.line, "scatter": px.scatter}[spec.kind]
-        kw = dict(color=spec.color) if spec.color else dict(color_discrete_sequence=[CHART])
-        fig = plot(df, x=spec.x, y=spec.y, **kw)
-        fig.update_yaxes(tickformat=",~s" if df[spec.y].abs().max() >= 10_000 else ",")
-    fig.update_layout(margin=dict(l=8, r=8, t=24, b=8), height=360, legend_title_text="")
-    st.plotly_chart(fig, use_container_width=True, key=f"chart{idx}")
+    cards = insights(df, spec)
+    if cards:
+        st.markdown(kpi_cards(cards), unsafe_allow_html=True)
+    fig = build_figure(spec, df)
+    if fig is not None:
+        st.plotly_chart(fig, use_container_width=True, theme=None, key=f"chart{idx}",
+                        config={"displaylogo": False, "modeBarButtonsToRemove": ["lasso2d", "select2d"]})
 
 
 def render_turn(turn: dict, idx: int):

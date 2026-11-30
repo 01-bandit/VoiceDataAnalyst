@@ -1,10 +1,20 @@
-# One calm primary (indigo) for actions, so red keeps meaning "recording" or "error".
-# Both themes are defined, so the app still follows the system's light or dark mode.
+# Storefront theme: teal brand colour with an orange complement (see vda/theme.py).
+# Red is kept for "recording" and errors. Both themes are defined, so the app follows
+# the system's light or dark mode.
+[theme]
+baseRadius = "0.75rem"
+
 [theme.light]
-primaryColor = "#4F46E5"
+primaryColor = "#0D9488"
+backgroundColor = "#F7F9FB"
+secondaryBackgroundColor = "#EDF5F4"
+textColor = "#1F2937"
 
 [theme.dark]
-primaryColor = "#4F46E5"
+primaryColor = "#14B8A6"
+backgroundColor = "#0B1220"
+secondaryBackgroundColor = "#121C2E"
+textColor = "#E5E7EB"
 
 [client]
 toolbarMode = "minimal"

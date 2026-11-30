@@ -70,3 +70,38 @@ def facts(df: pd.DataFrame, spec: ChartSpec, max_rows: int = 12) -> str:
                              f"{y.iloc[-1]:,.2f} ({(y.iloc[-1] / y.iloc[0] - 1) * 100:+.0f}% change)")
     lines.append("first rows:\n" + df.head(max_rows).to_string(index=False, max_colwidth=40))
     return "\n".join(lines)
+
+
+def compact(v) -> str:
+    """Short, readable number: 1234567 -> 1.23M, 0.5 -> 0.5, 42 -> 42."""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return str(v)
+    if pd.isna(v):
+        return "–"
+    a = abs(v)
+    for size, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+        if a >= size:
+            return f"{v / size:,.{2 if a < size * 10 else 1}f}".rstrip("0").rstrip(".") + suffix
+    return f"{v:,.0f}" if v == int(v) else f"{v:,.2f}"
+
+
+def insights(df: pd.DataFrame, spec: ChartSpec) -> list[tuple[str, str, str]]:
+    """Headline cards for an answer: (label, value, footnote). Empty when there is nothing to headline."""
+    if df is None or df.empty or not spec.y or spec.y not in df or spec.kind in ("metric", "none", "scatter"):
+        return []
+    y = pd.to_numeric(df[spec.y], errors="coerce")
+    name = str(spec.y).replace("_", " ")
+    out = [(f"Total {name}", compact(y.sum()), f"across {len(df):,} rows")]
+    if spec.x in df and len(df) > 1:
+        imax, imin = y.idxmax(), y.idxmin()
+        share = f"{y[imax] / y.sum() * 100:.0f}% of total" if y.sum() else ""
+        out.append(("Top", str(df.loc[imax, spec.x]), f"{compact(y[imax])} · {share}".strip(" ·")))
+        if spec.kind == "line" and not spec.color and y.iloc[0]:
+            change = (y.iloc[-1] / y.iloc[0] - 1) * 100
+            out.append(("Change", f"{change:+.0f}%", f"{df[spec.x].iloc[0]} → {df[spec.x].iloc[-1]}"))
+        else:
+            out.append(("Lowest", str(df.loc[imin, spec.x]), compact(y[imin])))
+    out.append((f"Average {name}", compact(y.mean()), f"median {compact(y.median())}"))
+    return out
